@@ -63,11 +63,15 @@ _NON_CHEST = re.compile(
 )
 
 
+def _device_for_platform(platform: str | None = None) -> str:
+    return "cpu" if (platform or sys.platform) == "win32" else "mps"
+
+
 def nodule_command(
     ct: Path,
     out_dir: Path,
     lobes_dir: Path,
-    device: str = "mps",
+    device: str | None = None,
 ) -> list[str]:
     """TotalSegmentator command for the lobe-cropped lung nodule task."""
     require_task(TASK)
@@ -75,7 +79,7 @@ def nodule_command(
         sys.executable, "-m", "totalsegmentator.bin.TotalSegmentator",
         "-i", str(ct), "-o", str(out_dir),
         "--task", TASK, "--crop_path", str(lobes_dir),
-        "--device", device,
+        "--device", device or _device_for_platform(),
     ]
 
 
@@ -331,11 +335,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ct", type=Path)
     parser.add_argument("-o", "--out", type=Path, default=TS_OUT)
-    parser.add_argument("--device", default="mps")
+    parser.add_argument("--device", default=None)
     parser.add_argument("--case-json", type=Path)
     parser.add_argument("--graph", type=Path)
     args = parser.parse_args(argv)
     out = Path(args.out)
+    args.device = args.device or _device_for_platform()
 
     try:
         reason = skip_reason(out / "lobes", series_description(args.case_json))

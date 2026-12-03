@@ -63,6 +63,17 @@
       "minimumSystemVersion": "14.0",
       "identity": null
     },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build-resources/icon.ico"
+    },
     "extraResources": [
       {
         "from": "build/python",

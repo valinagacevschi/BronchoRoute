@@ -13,14 +13,19 @@ function videoBitrate(width, height) {
   throw new Error("Could not encode video");
 }
 
-function ffmpegVideoArgs({ width, height, fps, outPath }) {
+function h264Encoder(platform) {
+  return platform === "win32" ? "libx264" : "h264_videotoolbox";
+}
+
+function ffmpegVideoArgs({ width, height, fps, outPath, platform }) {
+  const encoder = h264Encoder(platform);
   const rate = String(fps);
   return [
     "-f", "image2pipe",
     "-c:v", "mjpeg",
     "-framerate", rate,
     "-i", "-",
-    "-c:v", "h264_videotoolbox",
+    "-c:v", encoder,
     "-b:v", videoBitrate(width, height),
     "-vf", "scale=out_range=tv,format=yuv420p",
     "-color_range", "tv",
@@ -61,7 +66,7 @@ function startEncoder(options) {
     path.dirname(outPath),
     `.bronchoroute-${crypto.randomBytes(8).toString("hex")}.mp4`,
   );
-  const args = ffmpegVideoArgs({ width, height, fps, outPath: tmpPath });
+  const args = ffmpegVideoArgs({ width, height, fps, outPath: tmpPath, platform: options.platform });
   const spawnFn = options.spawn || spawn;
   const child = spawnFn(ffmpegPath, args, {
     stdio: ["pipe", "ignore", "pipe"],

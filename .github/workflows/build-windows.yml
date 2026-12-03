@@ -1,0 +1,72 @@
+name: Build Windows App
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Node dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install TotalSegmentator & PyTorch (CPU)
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $requirements = "$env:RUNNER_TEMP\requirements.txt"
+          uv export --frozen --project ..\pipeline --no-dev --no-hashes --no-emit-project --no-emit-package torch --no-emit-package torchvision > $requirements
+          python -m pip install --upgrade pip
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -r $requirements
+
+      - name: Stage bundled Python
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          if (Test-Path build/python) { Remove-Item build/python -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path build/python | Out-Null
+          Copy-Item -Path "$env:pythonLocation\*" -Destination build/python -Recurse -Force
+
+      - name: Install and stage ffmpeg
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y
+          New-Item -ItemType Directory -Force -Path build/ffmpeg | Out-Null
+          $ffmpeg = (Get-Command ffmpeg).Source
+          Copy-Item -Path $ffmpeg -Destination build/ffmpeg/ffmpeg.exe -Force
+
+      - name: Build Windows installer
+        working-directory: desktop
+        run: npx electron-builder --win --publish never
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: desktop/dist/*
+          if-no-files-found: error

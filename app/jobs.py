@@ -79,6 +79,9 @@ def _clean_env() -> dict[str, str]:
 
 
 def _default_launcher(cmd: list[str], cwd: Path) -> subprocess.Popen:
+    kwargs: dict = {}
+    if sys.platform != "win32":
+        kwargs["start_new_session"] = True
     return subprocess.Popen(
         cmd,
         cwd=str(cwd),
@@ -86,8 +89,8 @@ def _default_launcher(cmd: list[str], cwd: Path) -> subprocess.Popen:
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
-        start_new_session=True,
         env=_clean_env(),
+        **kwargs,
     )
 
 
@@ -290,6 +293,8 @@ def _persist_job(job: JobState) -> None:
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    if sys.platform == "win32":
+        return _windows_pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -299,9 +304,81 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _windows_pid_alive(pid: int) -> bool:
+    """Best-effort process existence check without os.kill semantics."""
+    import ctypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    except AttributeError:
+        return False
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return False
+    try:
+        exit_code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return False
+        return exit_code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _windows_process_command(pid: int) -> str:
+    """Query the exact command line of a Windows process."""
+    result = subprocess.run(
+        [
+            "powershell", "-NoProfile", "-Command",
+            f"(Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId={pid}').CommandLine",
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    return result.stdout.strip()
+
+
+def _process_command(pid: int) -> str:
+    if sys.platform == "win32":
+        return _windows_process_command(pid)
+    result = subprocess.run(
+        ["ps", "-o", "command=", "-p", str(pid)],
+        capture_output=True, text=True, check=False,
+    )
+    return result.stdout.strip()
+
+
+def _command_runs_pipeline_script(command: str) -> bool:
+    """True when the command runs the segmentation scripts sidecar owns."""
+    if command.startswith(sys.executable + " "):
+        words = shlex.split(command[len(sys.executable):])
+    else:
+        words = shlex.split(command)[1:]
+    return bool(words) and Path(words[0]).name in {
+        "run_totalsegmentator.py", "build_graph.py", "run_nodules.py",
+    }
+
+
+def _process_group_for(pid: int) -> int:
+    """Saved pgid (POSIX) or pid itself on Windows; process group is one pid."""
+    if sys.platform == "win32":
+        return pid
+    try:
+        return os.getpgid(pid)
+    except (ProcessLookupError, OSError):
+        return pid
+
+
 def _kill_process_group(pgid: int | None, pid: int | None) -> None:
     target = pgid if pgid is not None else pid
     if target is None or target <= 0:
+        return
+    if sys.platform == "win32":
+        # Best effort: kill the tree; no POSIX process groups here.
+        subprocess.run(
+            ["taskkill", "/PID", str(target), "/T", "/F"],
+            capture_output=True, text=True, check=False,
+        )
         return
     try:
         os.killpg(target, signal.SIGTERM)
@@ -320,6 +397,12 @@ def _kill_process_group(pgid: int | None, pid: int | None) -> None:
                 os.kill(pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError, OSError):
                 pass
+
+
+def _default_device(platform: str | None = None) -> str:
+    """TotalSegmentator device for this platform; Windows has CPU torch only."""
+    resolved = platform or sys.platform
+    return "cpu" if resolved == "win32" else "mps"
 
 
 def restore_job_from_disk(case_id: str) -> JobState | None:
@@ -390,7 +473,7 @@ def _segment_commands(ref: CaseRef) -> list[list[str]]:
     return [
         [
             sys.executable, "run_totalsegmentator.py",
-            str(ref.ct), "-o", str(ts_out), "--device", "mps",
+            str(ref.ct), "-o", str(ts_out), "--device", _default_device(),
         ],
         [
             sys.executable, "build_graph.py",
@@ -406,7 +489,7 @@ def _segment_commands(ref: CaseRef) -> list[list[str]]:
             str(ref.ct), "-o", str(ts_out),
             "--case-json", str(ref.case_json),
             "--graph", str(out_dir / f"{ref.case_id}_graph.json"),
-            "--device", "mps",
+            "--device", _default_device(),
         ],
         [sys.executable, "build_endoluminal_web.py", ref.case_id],
     ]
@@ -470,7 +553,7 @@ def _run_job(job: JobState, cmds: list[list[str]], clinician: str) -> None:
                 proc = _launcher(cmd, cwd)
                 job.pid = proc.pid
                 try:
-                    job._pgid = os.getpgid(proc.pid)
+                    job._pgid = _process_group_for(proc.pid)
                 except (ProcessLookupError, OSError):
                     job._pgid = proc.pid
                 _record_pid(job)
@@ -711,27 +794,22 @@ def initialize_sidecar() -> RotatingFileHandler | None:
             pid = entry["pid"]
             pgid = entry["pgid"]
             if _pid_alive(pid):
-                result = subprocess.run(
-                    ["ps", "-o", "command=", "-p", str(pid)],
-                    capture_output=True, text=True, check=False,
-                )
-                command = result.stdout.strip()
-                if command.startswith(sys.executable + " "):
-                    words = shlex.split(command[len(sys.executable):])
-                else:
-                    words = shlex.split(command)[1:]
-                scripts = {"run_totalsegmentator.py", "build_graph.py",
-                           "run_nodules.py"}
-                if not words or Path(words[0]).name not in scripts:
+                command = _process_command(pid)
+                if not _command_runs_pipeline_script(command):
                     continue
-                try:
-                    actual_pgid = os.getpgid(pid)
-                except ProcessLookupError:
-                    actual_pgid = None
-                if actual_pgid is not None:
-                    if actual_pgid != pgid or pgid != pid:
+                if sys.platform == "win32":
+                    if pgid != pid:
                         continue
                     _kill_process_group(pgid, pid)
+                else:
+                    try:
+                        actual_pgid = os.getpgid(pid)
+                    except ProcessLookupError:
+                        actual_pgid = None
+                    if actual_pgid is not None:
+                        if actual_pgid != pgid or pgid != pid:
+                            continue
+                        _kill_process_group(pgid, pid)
             case_id = entry["case_id"]
             if not CASE_ID_RE.fullmatch(case_id):
                 continue

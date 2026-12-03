@@ -254,18 +254,23 @@ def make_airway(airway_path: Path, trachea_path: Path, out: Path) -> None:
     print(f"  airway mask: {out}")
 
 
+def _device_for_platform(platform: str | None = None) -> str:
+    return "cpu" if (platform or sys.platform) == "win32" else "mps"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("ct", type=Path)
     ap.add_argument("-o", "--out", type=Path, default=TS_OUT)
     ap.add_argument("--fast", action="store_true")
-    ap.add_argument("--device", default="mps")
+    ap.add_argument("--device", default=None)
     ap.add_argument("--legacy", action="store_true")
     ap.add_argument("--higher-order", action="store_true")
     ap.add_argument("--adopt-cache", action="store_true",
                     help="stamp missing run.json for existing outputs as the "
                          "current options instead of treating them as a miss")
     args = ap.parse_args()
+    args.device = args.device or _device_for_platform()
     args.out.mkdir(parents=True, exist_ok=True)
 
     ct = ct_identity(args.ct)

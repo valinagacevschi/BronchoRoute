@@ -21,11 +21,12 @@ const SPLASH = "Starting the AI stack… (first launch can take about a minute)"
 // os.totalmem() is physical bytes. A 16 GB Mac is not below this line.
 const MIN_RAM_BYTES = 16 * 1024 * 1024 * 1024;
 
-function hardwareBlockReason(arch) {
-  if (arch !== "arm64") {
-    return "BronchoRoute requires an Apple Silicon Mac (arm64).";
-  }
-  return null;
+function hardwareBlockReason(arch, platform) {
+  // Windows builds (x64) are supported; macOS stays Apple Silicon (arm64) only.
+  if (platform === "win32") return null;
+  if (platform == null && arch === "arm64") return null;
+  if (platform === "darwin" && arch === "arm64") return null;
+  return "BronchoRoute requires an Apple Silicon Mac (arm64).";
 }
 
 function shouldWarnLowRam(totalBytes, ramWarningShown) {

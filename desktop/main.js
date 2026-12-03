@@ -617,6 +617,7 @@ async function recordStart(event, payload) {
       height,
       fps: 30,
       outPath: result.filePath,
+      platform: process.platform,
     });
   } catch (err) {
     if (err && err.message === "Video export needs ffmpeg") {
@@ -834,7 +835,7 @@ function startUpdateCheck(dataRoot) {
 }
 
 async function start() {
-  const blocked = hardwareBlockReason(process.arch);
+  const blocked = hardwareBlockReason(process.arch, process.platform);
   if (blocked) {
     process.stderr.write(`${blocked}\n`);
     dialog.showErrorBox("BronchoRoute", blocked);
