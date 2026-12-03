@@ -1,0 +1,49 @@
+{
+  "repo": "valinagacevschi/BronchoRoute",
+  "tag": "weights-v1",
+  "totalsegmentator_version": "3.0.1",
+  "files": [
+    {
+      "dataset": "Dataset117_lung_airways_arteries_veins_282subj",
+      "asset": "Dataset117_lung_airways_arteries_veins_282subj.zip",
+      "bytes": 247610520,
+      "sha256": "8a4c09250155a615946cec005e874cebbdeecbe292e854471265a11492509575"
+    },
+    {
+      "dataset": "Dataset291_TotalSegmentator_part1_organs_1559subj",
+      "asset": "Dataset291_TotalSegmentator_part1_organs_1559subj.zip",
+      "bytes": 252719787,
+      "sha256": "82cb309600967b1cf76a83a15db7a48838ab1c61c119c2065df54ca2b5d27c07"
+    },
+    {
+      "dataset": "Dataset293_TotalSegmentator_part3_cardiac_1559subj",
+      "asset": "Dataset293_TotalSegmentator_part3_cardiac_1559subj.zip",
+      "bytes": 252329862,
+      "sha256": "b19871f1989ad39ce7ec3939427e7fda298b15ceaedc9e24dbfccd8c275407cc"
+    },
+    {
+      "dataset": "Dataset298_TotalSegmentator_total_6mm_1559subj",
+      "asset": "Dataset298_TotalSegmentator_total_6mm_1559subj.zip",
+      "bytes": 165767204,
+      "sha256": "e44497a074d0921842596f2221cdaa81c9c1e1a27675a9ee98a3e1e745913102"
+    },
+    {
+      "dataset": "Dataset836_TotalSegmentator_total_3mm_1559subj",
+      "asset": "Dataset836_TotalSegmentator_total_3mm_1559subj.zip",
+      "bytes": 299423539,
+      "sha256": "9086976cb6c168c973e4ae34806c67ea99e99a56cfde2e932fc90c41b1d6bf7d"
+    },
+    {
+      "dataset": "Dataset837_TotalSegmentator_total_6mm_1559subj",
+      "asset": "Dataset837_TotalSegmentator_total_6mm_1559subj.zip",
+      "bytes": 162417395,
+      "sha256": "b4f35f4e97f5b51927dbecca5cbcd63c0a8e4319d49e36726f08209882d5f59d"
+    },
+    {
+      "dataset": "Dataset913_lung_nodules",
+      "asset": "Dataset913_lung_nodules.zip",
+      "bytes": 821145180,
+      "sha256": "fd4891de5b09d906fdc6b7b3b1b439be5fdd078495d6f6ba9bbe86dc54bdf4b7"
+    }
+  ]
+}
