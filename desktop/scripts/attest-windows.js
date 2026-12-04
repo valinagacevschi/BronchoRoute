@@ -287,11 +287,23 @@ function pythonSysinfo(python) {
   };
 }
 
+function ffmpegBanner(resources) {
+  const result = spawnSync(path.join(resources, "ffmpeg", "ffmpeg.exe"), ["-version"], {
+    encoding: "utf8",
+    timeout: 30000,
+    env: minimalEnv(),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const first = String(result.stdout || result.stderr || "").trim().split(/\r?\n/)[0];
+  return { status: result.status, banner: first.slice(0, 160) || "(no output)" };
+}
+
 function pythonRecon(resources) {
   return {
     installed: pythonTreeRecon("installed resources/python", path.join(resources, "python")),
     staging: pythonTreeRecon("prepack desktop/build/python", path.join(desktop, "build", "python")),
     sysinfo: pythonSysinfo(path.join(resources, "python", "python.exe")),
+    ffmpeg: ffmpegBanner(resources),
   };
 }
 function attestSyntheticArchive(python) {
