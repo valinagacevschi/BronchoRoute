@@ -239,8 +239,14 @@ async function main() {
   }
 }
 
-main().catch(() => {
-  // Do not expose browser/server errors that could contain case metadata.
-  process.stderr.write("FAIL: packaged smoke assertion or timeout\n");
+main().catch((err) => {
+  if (typeof process.env.BRONCHOROUTE_SMOKE_RESOURCES === "string"
+    && process.env.BRONCHOROUTE_SMOKE_RESOURCES.trim() !== "") {
+    // Stand-in mode has no Case data to protect; surface the real failure.
+    process.stderr.write(`FAIL: packaged smoke: ${err && err.message ? err.message : String(err)}\n`);
+  } else {
+    // Do not expose browser/server errors that could contain case metadata.
+    process.stderr.write("FAIL: packaged smoke assertion or timeout\n");
+  }
   process.exitCode = 1;
 });

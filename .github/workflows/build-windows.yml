@@ -69,6 +69,17 @@ jobs:
         shell: pwsh
         run: node scripts/attest-windows.js
 
+      - name: Upload attestation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-attestation
+          path: |
+            desktop/dist/attestation/attestation.json
+            desktop/dist/attestation/windows-renderer.png
+            desktop/dist/attestation/logs/
+          if-no-files-found: ignore
+
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
