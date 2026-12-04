@@ -18,6 +18,19 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 
+const { resolveFfmpeg } = require("../lib");
+const { startEncoder } = require("../encoder");
+
+// Valid 64×64 JPEG (no lavfi in the LGPL build; encoder sizes via scale/format).
+const SYNTHETIC_JPEG = Buffer.from(
+  "/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAxAP/bAEMACAoKCwoLDQ0N"
+  + "DQ0NEA8QEBAQEBAQEBAQEBISEhUVFRISEhAQEhIUFBUVFxcXFRUVFRcXGRkZHh4cHCMj"
+  + "JCsrM//EAEsAAQEAAAAAAAAAAAAAAAAAAAAIAQEAAAAAAAAAAAAAAAAAAAAAEAEAAAAA"
+  + "AAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAQABAAwEiAAIRAAMRAP/a"
+  + "AAwDAQACEQMRAD8An8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH//2Q==",
+  "base64",
+);
+
 const desktop = path.resolve(__dirname, "..");
 const repo = path.resolve(desktop, "..");
 const dist = path.join(desktop, "dist");
@@ -291,16 +304,54 @@ function attestSyntheticArchive(python) {
   return zipPath;
 }
 
-function attestPackagedFfmpeg(resources) {
-  const script = path.join(desktop, "scripts", "smoke-packaged.js");
-  const result = spawnSync(process.execPath, [script], {
+async function attestPackagedEncoder(resources) {
+  const ffmpegPath = resolveFfmpeg({ packaged: true, resourcesPath: resources });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-attest-ffmpeg-"));
+  const outPath = path.join(dir, "clip.mp4");
+  const probe = { exitCode: null, stderr: "" };
+  try {
+    // encoder.js swallows ffmpeg stderr; inject a spawn wrapper to surface the
+    // real failure (exit code + stderr tail) instead of "Could not encode video".
+    const enc = startEncoder({
+      ffmpegPath,
+      outPath,
+      width: 1280,
+      height: 720,
+      fps: 30,
+      spawn: (command, args, options) => {
+        const child = spawn(command, args, {
+          ...options,
+          stdio: ["pipe", "ignore", "pipe"],
+        });
+        if (child.stderr && typeof child.stderr.on === "function") {
+          child.stderr.on("data", (chunk) => {
+            probe.stderr = `${probe.stderr}${chunk}`.slice(-2048);
+          });
+        }
+        child.on("exit", (code) => { probe.exitCode = code; });
+        return child;
+      },
+    });
+    for (let i = 0; i < 30; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await enc.writeFrame(SYNTHETIC_JPEG);
+    }
+    await enc.finish();
+  } catch (err) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fail(`packaged encode failed: ${err && err.message ? err.message : err}`
+      + ` | ffmpeg exit=${probe.exitCode} | stderr tail: ${probe.stderr.trim().slice(-400)}`);
+  }
+  const info = spawnSync(ffmpegPath, ["-hide_banner", "-i", outPath], {
     encoding: "utf8",
-    timeout: 180000,
-    env: { ...minimalEnv(), BRONCHOROUTE_SMOKE_RESOURCES: resources },
+    timeout: 60000,
+    stdio: ["ignore", "ignore", "pipe"],
   });
-  const ok = result.status === 0 || String(result.stdout || "").includes("PASS: packaged ffmpeg");
-  assert(ok, `packaged ffmpeg encode failed: ${String(result.stderr || result.stdout || "").trim().slice(-300)}`);
-  return "packaged ffmpeg encoded JPEG frames to h264@30fps (smoke-packaged stand-in)";
+  const metadata = String(info.stderr || "");
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert(/Video:\s*h264/i.test(metadata), `packaged encode is not h264: ${metadata.slice(-200)}`);
+  assert(/30\s*fps|30\s*tbr/i.test(metadata), `packaged encode is not 30 fps: ${metadata.slice(-200)}`);
+  return `packaged ffmpeg encoded 30 JPEG frames to h264@30fps (${ffmpegPath})`;
 }
 
 /* Minimal CDP-over-WebSocket client (Node 20 friendly, no deps). */
@@ -750,7 +801,7 @@ async function main() {
 
     const python = path.join(resources, "python", "python.exe");
     checks.push({ check: await attestTotalSegmentatorModule(python, resources, dataRoot) });
-    checks.push({ check: attestPackagedFfmpeg(resources) });
+    checks.push({ check: await attestPackagedEncoder(resources) });
     const zipPath = attestSyntheticArchive(python);
 
     const env = {
