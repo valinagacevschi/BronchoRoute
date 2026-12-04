@@ -344,6 +344,16 @@ function attestJobImportCanary(resources, python) {
   return `bundled python job-context canary passed in ${seconds}s (${out.length} lines)`;
 }
 
+function pythonProcessTree() {
+  // Name every python.exe alive at hang time (pid, parent, cmd) — this is how we
+  // tell a dead-child-with-inherited-pipe from a grandchild holding the stdout.
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-Command",
+    "Get-CimInstance Win32_Process -Filter \"Name='python.exe' or Name='pythonw.exe'\""
+    + " | ForEach-Object { \"$($_.ProcessId) <- $($_.ParentProcessId) :: $($_.CommandLine)\" }",
+  ], { encoding: "utf8", timeout: 60000, env: minimalEnv() });
+  return String(result.stdout || "").trim() || "(no python processes)";
+}
+
 function processFacts(pid) {
   const script = "$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}';"
     + " if ($p) { $proc = Get-Process -Id ${pid};"
@@ -363,7 +373,7 @@ function pythonJobSpawnCanary(env) {
   // loop) from a python parent. Variant A uses the same flags as the product;
   // variant B adds win32 isolation (stdin=DEVNULL, CREATE_NEW_PROCESS_GROUP)
   // so a passing B against a hanging A proves the exact fix.
-  const childSrc = "import time\\ntime.sleep(0.6)\\nprint('job-child ok', flush=True)";
+  const childSrc = "import time\ntime.sleep(0.6)\nprint('job-child ok', flush=True)\nimport os\nprint('fake-flag=' + os.environ.get('BRONCHOROUTE_FAKE_SEGMENT', 'unset'), flush=True)";
   const probe = "import subprocess, threading, time, sys, os\n"
     + "child_src = sys.argv[1]\n"
     + "def run(extra):\n"
@@ -773,6 +783,7 @@ async function waitCaseProcessed(cdp, caseId, dataRoot) {
   fail(`fake segmentation never produced a graph for ${caseId} (/api/cases): ${last}`
     + ` | latest job: ${JSON.stringify(job).slice(0, 400)}`
     + ` | job process facts: ${processFacts(job && job.pid)}`
+    + ` | python process tree: ${pythonProcessTree()}`
     + ` | ${pySpyDump(process.env.pythonLocation || "", (() => {
       try {
         return Number(fs.readFileSync(path.join(dataRoot, "sidecar.pid"), "utf8").trim());
