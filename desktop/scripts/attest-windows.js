@@ -118,13 +118,30 @@ function resourcesOf(exe) {
 }
 
 function installedPayload(resources) {
+  // Sentinels must cover the DEEP end of the tree: a truncated install extracts
+  // python.exe/ffmpeg early and can still be missing stdlib and site-packages.
   const files = [
     installedExe(),
     path.join(resources, "python", "python.exe"),
+    path.join(resources, "python", "Lib", "os.py"),
+    path.join(resources, "python", "Lib", "site-packages", "totalsegmentator"),
+    path.join(resources, "python", "Lib", "site-packages", "pip"),
     path.join(resources, "ffmpeg", "ffmpeg.exe"),
     path.join(resources, "app", "pipeline", "app_server.py"),
   ];
   return files.every((file) => fs.existsSync(file));
+}
+
+function treeCounts(resources) {
+  const python = path.join(resources, "python");
+  const sitePackages = path.join(python, "Lib", "site-packages");
+  return [python, sitePackages].map((dir) => {
+    try {
+      return fs.readdirSync(dir).length;
+    } catch {
+      return -1;
+    }
+  }).join("|");
 }
 
 function spawnPatchedInstall(installer) {
@@ -142,14 +159,22 @@ async function installOrLocate() {
   if (installer) {
     // The installer payload IS the attestation target. Watch the files, not the
     // wrapper process: poll until the full payload exists, then kill the installer.
+    // Poll for sentinel files AND directory-count quiescence: python.exe lands
+    // early in NSIS extraction, so sentinel-only polling can kill the installer
+    // mid-extract and truncate Lib/site-packages (the <prefix> failure).
     const child = spawnPatchedInstall(installer);
     const resources = resourcesOf(installedExe());
     const ready = await until(async () => {
-      if (installedPayload(resources)) {
-        return true;
+      if (!installedPayload(resources)) {
+        return undefined;
       }
-      return undefined;
-    }, 180000, null);
+      const counts = treeCounts(resources);
+      await delay(1500);
+      if (!installedPayload(resources) || treeCounts(resources) !== counts) {
+        return undefined;
+      }
+      return counts;
+    }, 300000, null);
     killApp({ pid: child.pid });
     if (ready !== undefined) {
       // Give the installer a last moment if files flushed just before the kill.
@@ -202,6 +227,56 @@ function attestTotalSegmentatorModule(python, resources, dataRoot) {
   return "bundled python -m totalsegmentator.bin.TotalSegmentator --help passed";
 }
 
+function pythonTreeRecon(label, pythonDir) {
+  const facts = { label };
+  const probes = [
+    "python.exe", "python312.dll", "python312._pth",
+    "Lib", "Lib/os.py", "Lib/site-packages", "Lib/site-packages/totalsegmentator",
+    "Lib/site-packages/pip", "Scripts", "DLLs",
+  ];
+  facts.exists = {};
+  for (const probe of probes) {
+    facts.exists[probe] = fs.existsSync(path.join(pythonDir, ...probe.split("/")));
+  }
+  try {
+    facts.topLevel = fs.readdirSync(pythonDir).slice(0, 40);
+    const sitePackages = path.join(pythonDir, "Lib", "site-packages");
+    if (fs.existsSync(sitePackages)) {
+      facts.sitePackagesCount = fs.readdirSync(sitePackages).length;
+      const moduleDir = path.join(sitePackages, "totalsegmentator");
+      if (fs.existsSync(moduleDir)) {
+        facts.totalSegmentatorFiles = fs.readdirSync(moduleDir).length;
+      }
+    }
+  } catch (err) {
+    facts.error = String(err && err.message || err);
+  }
+  return facts;
+}
+
+function pythonSysinfo(python) {
+  const result = spawnSync(python, [
+    "-c",
+    "import sys,json;print(json.dumps({'exe':sys.executable,'prefix':sys.prefix,'base':sys.base_prefix,'pathHead':sys.path[:8]}))",
+  ], {
+    encoding: "utf8",
+    timeout: 60000,
+    env: minimalEnv(),
+  });
+  return {
+    status: result.status,
+    stdout: String(result.stdout || "").trim(),
+    stderrTail: String(result.stderr || "").trim().slice(-500),
+  };
+}
+
+function pythonRecon(resources) {
+  return {
+    installed: pythonTreeRecon("installed resources/python", path.join(resources, "python")),
+    staging: pythonTreeRecon("prepack desktop/build/python", path.join(desktop, "build", "python")),
+    sysinfo: pythonSysinfo(path.join(resources, "python", "python.exe")),
+  };
+}
 function attestSyntheticArchive(python) {
   const zipPath = path.join(os.tmpdir(), `bronchoroute-attest-${process.pid}-input.zip`);
   run(python, [path.join(repo, "pipeline", "tracer_fixture.py"), zipPath], {
@@ -653,12 +728,14 @@ async function main() {
   let child = null;
   let mode = "pre-install";
   let exe = null;
+  let recon = null;
 
   try {
     ({ exe, mode } = await installOrLocate());
     const resources = resourcesOf(exe);
     assertBundledPayload(resources);
     checks.push({ check: "bundled payload present", mode, exe });
+    recon = pythonRecon(resources);
 
     dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-attest-data-"));
     fs.mkdirSync(path.join(dataRoot, "app_state"), { recursive: true });
@@ -725,14 +802,14 @@ async function main() {
 
     checks.push({ check: await attestSidecarCleanup(child, sidecar.pid) });
 
-    writeEvidence({ status: "pass", mode, exe, caseId, checks, sidecar: { pid: sidecar.pid, commandLine: sidecar.commandLine } });
+    writeEvidence({ status: "pass", mode, exe, caseId, checks, recon, sidecar: { pid: sidecar.pid, commandLine: sidecar.commandLine } });
     for (const item of checks) {
       process.stdout.write(`PASS: ${item.check}\n`);
     }
     console.log(`PASS: Windows app attested end-to-end (evidence: ${evidenceDir})`);
   } catch (err) {
     try {
-      writeEvidence({ status: "fail", mode, exe, checks, error: String(err && err.message || err) });
+      writeEvidence({ status: "fail", mode, exe, checks, recon, error: String(err && err.message || err) });
     } catch { /* evidence is best effort */ }
     if (dataRoot) {
       saveLogTail(dataRoot);
