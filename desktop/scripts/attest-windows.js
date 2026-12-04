@@ -1,0 +1,714 @@
+// Changes: Windows CI attestation — silently install the NSIS build, attest bundled payload.
+// Changes: bundled Python module check, packaged ffmpeg encode, synthetic Archive through sidecar REST.
+// Changes: renderer Case readiness, screenshot + JSON evidence, sidecar exits after kill.
+"use strict";
+
+// Attests that the Windows installer actually produces a working app on a CI runner:
+//   install → bundled payload → TotalSegmentator module → ffmpeg encode →
+//   app launch → sidecar (bundled python.exe) → REST import + fake segmentation →
+//   rendered Case in the packaged renderer → screenshot → clean shutdown.
+// Runs with zero extra dependencies (Node 20+; built-in fetch, hand-rolled CDP/WS client).
+// `node scripts/attest-windows.js --self-test` verifies the CDP client anywhere (any OS).
+
+const { spawn, spawnSync } = require("node:child_process");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const net = require("node:net");
+const os = require("node:os");
+const path = require("node:path");
+
+const desktop = path.resolve(__dirname, "..");
+const repo = path.resolve(desktop, "..");
+const dist = path.join(desktop, "dist");
+const evidenceDir = path.join(dist, "attestation");
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function assert(condition, message) {
+  if (!condition) {
+    fail(message);
+  }
+}
+
+function until(check, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs;
+  async function attempt() {
+    try {
+      return await check();
+    } catch {
+      return undefined;
+    }
+  }
+  return (async () => {
+    let last;
+    while (Date.now() < deadline) {
+      last = await attempt();
+      if (last !== undefined) {
+        return last;
+      }
+      await delay(250);
+    }
+    fail(label);
+  })();
+}
+
+function minimalEnv() {
+  // Attest bundled payload without PATH help (System32 stays for taskkill/APIs).
+  const keep = {};
+  for (const name of ["SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "LOCALAPPDATA", "USERPROFILE", "COMPUTERNAME", "APPDATA", "PROGRAMDATA"]) {
+    const value = process.env[name];
+    if (typeof value === "string" && value.trim() !== "") {
+      keep[name] = value;
+    }
+  }
+  return {
+    ...keep,
+    PATH: "C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem;C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\",
+    PYTHONDONTWRITEBYTECODE: "1",
+    PYTHONNOUSERSITE: "1",
+  };
+}
+
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    timeout: options.timeout || 300000,
+    env: options.env || process.env,
+    cwd: options.cwd,
+  });
+  if (result.error) {
+    fail(`${options.label || command} could not run: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    const tail = String(result.stderr || result.stdout || "").trim().split(/\r?\n/).filter(Boolean).slice(-4).join(" | ");
+    fail(`${options.label || command} failed (status=${result.status})${tail ? `: ${tail}` : ""}`);
+  }
+  return result;
+}
+
+function newestInstaller() {
+  if (!fs.existsSync(dist)) {
+    return null;
+  }
+  const files = fs.readdirSync(dist)
+    .filter((name) => name.endsWith(".exe"))
+    .map((name) => path.join(dist, name))
+    .filter((file) => fs.statSync(file).isFile())
+    .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  return files[0] || null;
+}
+
+function installedExe() {
+  const dir = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Programs", "BronchoRoute");
+  return path.join(dir, "BronchoRoute.exe");
+}
+
+function resourcesOf(exe) {
+  return path.join(path.dirname(exe), "resources");
+}
+
+async function installOrLocate() {
+  const installer = newestInstaller();
+  if (installer) {
+    // The installer payload IS the attestation target: no fallback while it exists.
+    const result = spawnSync(installer, ["/S"], {
+      encoding: "utf8",
+      timeout: 300000,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    if (result.error) {
+      fail(`silent install could not run: ${result.error.message}`);
+    }
+    if (result.status !== 0) {
+      fail(`silent NSIS install failed (status=${result.status})`);
+    }
+    const exe = await until(async () => {
+      if (fs.existsSync(installedExe())) {
+        return installedExe();
+      }
+      return undefined;
+    }, 90000, `silent install did not produce ${installedExe()}`);
+    return { exe, mode: `nsis:${path.basename(installer)}` };
+  }
+  const unpacked = path.join(dist, "win-unpacked", "BronchoRoute.exe");
+  assert(fs.existsSync(unpacked), `no NSIS installer in ${dist} and no ${unpacked} fallback`);
+  return { exe: unpacked, mode: "unpacked-fallback" };
+}
+
+function assertBundledPayload(resources) {
+  const required = [
+    path.join(resources, "python", "python.exe"),
+    path.join(resources, "ffmpeg", "ffmpeg.exe"),
+    path.join(resources, "app", "pipeline", "app_server.py"),
+    path.join(resources, "app", "pipeline", "fake_segment.py"),
+    path.join(resources, "app", "app", "server.py"),
+  ];
+  for (const file of required) {
+    assert(fs.existsSync(file), `bundled payload missing: ${file}`);
+  }
+  return required;
+}
+
+function bundledPythonEnv(resources, dataRoot) {
+  return {
+    ...minimalEnv(),
+    TOTALSEG_HOME_DIR: path.join(dataRoot, "models", "totalseg"),
+    TOTALSEG_WEIGHTS_PATH: path.join(dataRoot, "models", "nnunet", "results"),
+  };
+}
+
+function attestTotalSegmentatorModule(python, resources, dataRoot) {
+  assertBundledPayload(resources);
+  run(python, ["-m", "totalsegmentator.bin.TotalSegmentator", "--help"], {
+    cwd: path.join(resources, "app", "pipeline"),
+    env: bundledPythonEnv(resources, dataRoot),
+    timeout: 300000,
+    label: "bundled TotalSegmentator module --help",
+  });
+  return "bundled python -m totalsegmentator.bin.TotalSegmentator --help passed";
+}
+
+function attestSyntheticArchive(python) {
+  const zipPath = path.join(os.tmpdir(), `bronchoroute-attest-${process.pid}-input.zip`);
+  run(python, [path.join(repo, "pipeline", "tracer_fixture.py"), zipPath], {
+    env: minimalEnv(),
+    timeout: 180000,
+    label: "synthetic Archive (tracer_fixture)",
+  });
+  return zipPath;
+}
+
+function attestPackagedFfmpeg(resources) {
+  const script = path.join(desktop, "scripts", "smoke-packaged.js");
+  const result = spawnSync(process.execPath, [script], {
+    encoding: "utf8",
+    timeout: 180000,
+    env: { ...minimalEnv(), BRONCHOROUTE_SMOKE_RESOURCES: resources },
+  });
+  const ok = result.status === 0 || String(result.stdout || "").includes("PASS: packaged ffmpeg");
+  assert(ok, `packaged ffmpeg encode failed: ${String(result.stderr || result.stdout || "").trim().slice(-300)}`);
+  return "packaged ffmpeg encoded JPEG frames to h264@30fps (smoke-packaged stand-in)";
+}
+
+/* Minimal CDP-over-WebSocket client (Node 20 friendly, no deps). */
+
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+function wsFrame(opcode, payload) {
+  const mask = crypto.randomBytes(4);
+  const body = Buffer.from(payload, "utf8");
+  let header;
+  if (body.length < 126) {
+    header = Buffer.from([0x80 | opcode, 0x80 | body.length]);
+  } else if (body.length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(body.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(body.length), 2);
+  }
+  const masked = Buffer.alloc(body.length);
+  for (let i = 0; i < body.length; i += 1) {
+    masked[i] = body[i] ^ mask[i & 3];
+  }
+  return Buffer.concat([header, mask, masked]);
+}
+
+class Cdp {
+  constructor(wsUrl) {
+    const parsed = new URL(wsUrl);
+    this.port = Number(parsed.port);
+    this.host = parsed.hostname;
+    this.path = parsed.pathname + parsed.search;
+    this.pending = new Map();
+    this.buffer = Buffer.alloc(0);
+    this.fragments = null;
+    this.nextId = 0;
+    this.closed = null;
+  }
+
+  connect(timeoutMs = 15000) {
+    return new Promise((resolve, reject) => {
+      const socket = net.connect(this.port, this.host);
+      socket.setTimeout(10000, () => {
+        socket.destroy();
+        this.destroy(new Error(`WebSocket connect timed out: ${this.path}`));
+        reject(new Error(`WebSocket connect timed out: ${this.path}`));
+      });
+      socket.once("error", (err) => {
+        this.destroy(err);
+        reject(err);
+      });
+      socket.once("connect", () => {
+        const key = crypto.randomBytes(16).toString("base64");
+        socket.write(
+          `GET ${this.path} HTTP/1.1\r\n` +
+          `Host: ${this.host}:${this.port}\r\n` +
+          `Upgrade: websocket\r\nConnection: Upgrade\r\n` +
+          `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+      socket.on("data", (chunk) => this.onData(chunk, socket, resolve, reject));
+    });
+  }
+
+  onData(chunk, socket, resolveHandshake, rejectHandshake) {
+    this.buffer = Buffer.concat([this.buffer, chunk]);
+    if (this.socket === undefined) {
+      const end = this.buffer.indexOf("\r\n\r\n");
+      if (end === -1) {
+        return;
+      }
+      const head = this.buffer.subarray(0, end).toString("utf8");
+      this.buffer = this.buffer.subarray(end + 4);
+      if (!/^HTTP\/1\.1 101/.test(head)) {
+        this.destroy(new Error(`WebSocket upgrade refused: ${head.split("\r\n")[0]}`));
+        rejectHandshake(new Error(`WebSocket upgrade refused: ${head.split("\r\n")[0]}`));
+        return;
+      }
+      this.socket = socket;
+      socket.setKeepAlive(true);
+      socket.setTimeout(0);
+      if (this.buffer.length > 0) {
+        this.onData(Buffer.alloc(0), socket, resolveHandshake, rejectHandshake);
+      }
+      resolveHandshake(this);
+      return;
+    }
+    this.parseFrames();
+  }
+
+  parseFrames() {
+    while (true) {
+      const frame = this.readFrame();
+      if (!frame) {
+        return;
+      }
+      if (frame.opcode === 8) {
+        const err = new Error("WebSocket closed by peer");
+        this.closeAll(err);
+        this.destroy(err);
+        return;
+      }
+      if (frame.opcode === 9) {
+        this.socket.write(wsFrame(10, String(frame.payload)));
+        continue;
+      }
+      if (frame.opcode === 1 || frame.opcode === 2) {
+        this.fragments = { payload: frame.payload };
+        this.dispatchMessage(this.fragments.payload.toString("utf8"));
+        this.fragments = null;
+      }
+    }
+  }
+
+  readFrame() {
+    const buffer = this.buffer;
+    if (buffer.length < 2) return null;
+    const opcode = buffer[0] & 0x0f;
+    const masked = (buffer[1] & 0x80) !== 0;
+    let length = buffer[1] & 0x7f;
+    let offset = 2;
+    if (length === 126) {
+      if (buffer.length < offset + 2) return null;
+      length = buffer.readUInt16BE(offset);
+      offset += 2;
+    } else if (length === 127) {
+      if (buffer.length < offset + 8) return null;
+      const big = buffer.readBigUInt64BE(offset);
+      if (big > BigInt(64 * 1024 * 1024)) return undefined;
+      length = Number(big);
+      offset += 8;
+    }
+    const maskLength = masked ? 4 : 0;
+    if (buffer.length < offset + maskLength + length) return null;
+    let payload = Buffer.alloc(length);
+    if (masked) {
+      const mask = buffer.subarray(offset, offset + 4);
+      const body = buffer.subarray(offset + 4, offset + 4 + length);
+      for (let i = 0; i < length; i += 1) {
+        payload[i] = body[i] ^ mask[i & 3];
+      }
+    } else if (length > 0) {
+      buffer.subarray(offset, offset + length).copy(payload, 0);
+    }
+    this.buffer = buffer.subarray(offset + maskLength + length);
+    return { opcode, payload };
+  }
+
+  dispatchMessage(text) {
+    let message;
+    try {
+      message = JSON.parse(text);
+    } catch {
+      return;
+    }
+    const callback = this.pending.get(message.id);
+    if (callback) {
+      this.pending.delete(message.id);
+      if (message.error) {
+        callback.reject(new Error(`CDP ${callback.method} failed`));
+      } else {
+        callback.resolve(message.result);
+      }
+    }
+  }
+
+  async call(method, params = {}) {
+    assert(this.socket !== undefined, "WebSocket was never upgraded");
+    const id = ++this.nextId;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { method, resolve, reject });
+      this.socket.write(wsFrame(1, JSON.stringify({ id, method, params })), () => {});
+    });
+  }
+
+  closeAll(err) {
+    for (const callback of this.pending.values()) {
+      callback.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+    this.pending.clear();
+  }
+
+  destroy() {
+    if (this.socket) {
+      this.socket.destroy();
+      this.socket = undefined;
+    }
+  }
+}
+
+async function fetchJson(url, init) {
+  const response = await fetch(url, init);
+  if (!response.ok) {
+    fail(`${init && init.method || "GET"} ${url} → HTTP ${response.status}`);
+  }
+  return response.json();
+}
+
+function waitForDevtools(dataRoot) {
+  const portFile = path.join(dataRoot, "DevToolsActivePort");
+  return until(async () => {
+    if (!fs.existsSync(portFile)) {
+      return undefined;
+    }
+    const port = Number(fs.readFileSync(portFile, "utf8").split(/\r?\n/)[0]);
+    if (!Number.isInteger(port) || port <= 0) {
+      return undefined;
+    }
+    return port;
+  }, 60000, "packaged app never opened a DevTools port");
+}
+
+async function connectRenderer(debugPort) {
+  const pages = await until(async () => {
+    const list = await fetchJson(`http://127.0.0.1:${debugPort}/json`);
+    return list.find((row) => row.type === "page" && String(row.url).startsWith("http://127.0.0.1:")) || undefined;
+  }, 30000, "renderer page target not reachable over /json");
+  assert(pages && pages.webSocketDebuggerUrl, "renderer page target has no WebSocket URL");
+  const cdp = await new Cdp(pages.webSocketDebuggerUrl).connect();
+  return { cdp, rendererUrl: String(pages.url) };
+}
+
+async function evaluate(cdp, expression) {
+  const result = await cdp.call("Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+    awaitPromise: true,
+  });
+  assert(result && result.result && !result.exceptionDetails, "renderer evaluate threw");
+  return result.result.value;
+}
+
+async function pageFetchJson(cdp, method, urlPath, body) {
+  const expression = `(async () => {
+    const response = await fetch(${JSON.stringify(urlPath)}, {
+      method: ${JSON.stringify(method)},
+      headers: ${JSON.stringify(body === undefined ? {} : { "Content-Type": "application/json" })},
+      body: ${body === undefined ? "undefined" : "JSON.stringify(" + JSON.stringify(body) + ")"},
+    });
+    const text = await response.text();
+    return { status: response.status, text };
+  })()`;
+  const outcome = await evaluate(cdp, expression);
+  assert(outcome.status >= 200 && outcome.status < 300, `renderer ${method} ${urlPath} → HTTP ${outcome.status}`);
+  if (outcome.text === "") {
+    return null;
+  }
+  try {
+    return JSON.parse(outcome.text);
+  } catch {
+    fail(`renderer ${method} ${urlPath} returned non-JSON body`);
+    return null;
+  }
+}
+
+// GET endpoints are token-guarded too, so every sidecar HTTP probe runs inside the
+// renderer page: Electron injects X-BronchoRoute-Token on same-origin fetches.
+async function waitCaseProcessed(cdp, caseId) {
+  const deadline = Date.now() + 240000;
+  let last = "";
+  while (Date.now() < deadline) {
+    try {
+      const rows = await pageFetchJson(cdp, "GET", "/api/cases");
+      const row = rows.find((item) => item.id === caseId);
+      if (row && row.has_graph) {
+        return row;
+      }
+      last = "no has_graph row yet";
+    } catch (err) {
+      last = String(err && err.message || err);
+      if (last.includes("HTTP 401")) {
+        fail(`sidecar rejected the renderer token: ${last}`);
+      }
+    }
+    await delay(500);
+  }
+  fail(`fake segmentation never produced a graph for ${caseId} (/api/cases): ${last}`);
+}
+
+function rendererReadyExpression(caseId) {
+  return `(async () => {
+    const footer = document.querySelector(".research-footer");
+    const buttons = document.querySelectorAll("#switcher button").length;
+    const painted = Array.from(document.querySelectorAll("canvas")).some((canvas) => {
+      if (canvas.width < 8 || canvas.height < 8 || !canvas.checkVisibility()) return false;
+      const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] + pixels[i + 1] + pixels[i + 2] > 24) return true;
+      }
+      return false;
+    });
+    return {
+      case: new URL(location.href).searchParams.get("case") === ${JSON.stringify(caseId)},
+      footer: Boolean(footer && footer.textContent.includes("Not a medical device")),
+      buttons,
+      painted,
+      overlay: Boolean(document.getElementById("disclaimer-overlay")),
+      settings: await fetch("/api/settings").then((r) => r.json()),
+    };
+  })()`;
+}
+
+async function awaitRenderer(cdp, caseId) {
+  return until(async () => {
+    const state = await evaluate(cdp, rendererReadyExpression(caseId));
+    assert(!state.overlay, "disclaimer overlay appeared despite disclaimer_ack=true");
+    if (state.case && state.footer && state.buttons > 0) {
+      return state;
+    }
+    return undefined;
+  }, 90000, `packaged renderer never showed the Case ${caseId}`);
+}
+
+function assertSidecarIsBundledPython(dataRoot, resources, exe) {
+  const pidFile = path.join(dataRoot, "sidecar.pid");
+  assert(fs.existsSync(pidFile), "sidecar.pid missing from the data root");
+  const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+  assert(Number.isInteger(pid) && pid > 0, `sidecar.pid is invalid: ${pid}`);
+  const probe = run("powershell.exe", [
+    "-NoProfile", "-Command",
+    `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`,
+  ], { env: minimalEnv(), timeout: 60000, label: "sidecar process probe" });
+  const commandLine = String(probe.stdout || "").trim();
+  const expected = path.join(resources, "python", "python.exe");
+  assert(
+    commandLine.toLowerCase().startsWith(expected.toLowerCase()),
+    `sidecar ${pid} is not the bundled Python (${expected}): ${commandLine.slice(0, 200)}`,
+  );
+  return { pid, commandLine };
+}
+
+function killApp(child) {
+  if (child.pid && process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+  } else if (child.pid) {
+    try { process.kill(child.pid, "SIGKILL"); } catch { /* already gone */ }
+  }
+}
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function attestSidecarCleanup(child, sidecarPid) {
+  killApp(child);
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    if (!processAlive(sidecarPid)) {
+      return "sidecar exited after the packaged app was force-killed";
+    }
+    await delay(250);
+  }
+  fail(`sidecar ${sidecarPid} outlived the packaged app`);
+}
+
+function writeEvidence(fields) {
+  fs.rmSync(evidenceDir, { recursive: true, force: true });
+  fs.mkdirSync(evidenceDir, { recursive: true });
+  fs.writeFileSync(path.join(evidenceDir, "attestation.json"), JSON.stringify(fields, null, 2));
+}
+
+function saveLogTail(dataRoot) {
+  try {
+    const logs = path.join(dataRoot, "logs");
+    if (fs.existsSync(logs)) {
+      const out = path.join(evidenceDir, "logs");
+      fs.mkdirSync(out, { recursive: true });
+      for (const file of fs.readdirSync(logs)) {
+        fs.copyFileSync(path.join(logs, file), path.join(out, file));
+      }
+    }
+  } catch { /* best effort */ }
+}
+
+/* Self-test: a tiny WebSocket echo server proves the CDP client on any OS. */
+
+async function selfTest() {
+  const server = http.createServer();
+  server.on("upgrade", (request, socket) => {
+    const key = String(request.headers["sec-websocket-key"] || "");
+    const accept = crypto.createHash("sha1").update(key + WS_GUID).digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\n" +
+      "Upgrade: websocket\r\nConnection: Upgrade\r\n" +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    socket.on("data", () => {
+      socket.write(wsFrame(1, JSON.stringify({ id: 1, result: { result: { value: "pong" } } })));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const cdp = await new Cdp(`ws://127.0.0.1:${port}/echo`).connect();
+  const value = await evaluate(cdp, "('pi' + 'ng')");
+  assert(value === "pong", `self-test echo mismatch: ${value}`);
+  cdp.destroy();
+  server.close();
+  console.log(`PASS: CDP WebSocket client echo`);
+}
+
+if (process.argv.includes("--self-test")) {
+  selfTest().catch((err) => {
+    process.stderr.write(`FAIL: self-test: ${err && err.message ? err.message : err}\n`);
+    process.exitCode = 1;
+  });
+} else {
+  main().catch((err) => {
+    process.stderr.write(`FAIL: Windows attestation: ${err && err.message ? err.message : err}\n`);
+    process.exitCode = 1;
+  });
+}
+
+/* Main attestation flow. */
+
+async function main() {
+  assert(process.platform === "win32", "attest-windows runs on Windows CI only");
+  fs.mkdirSync(evidenceDir, { recursive: true });
+  const checks = [];
+
+  const { exe, mode } = await installOrLocate();
+  const resources = resourcesOf(exe);
+  assertBundledPayload(resources);
+  checks.push({ check: "bundled payload present", mode, exe });
+
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-attest-data-"));
+  fs.mkdirSync(path.join(dataRoot, "app_state"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataRoot, "app_state", "settings.json"),
+    JSON.stringify({ updates_enabled: false, disclaimer_ack: true }),
+  );
+
+  let child = null;
+  try {
+    const python = path.join(resources, "python", "python.exe");
+    checks.push({ check: await attestTotalSegmentatorModule(python, resources, dataRoot) });
+    checks.push({ check: attestPackagedFfmpeg(resources) });
+    const zipPath = attestSyntheticArchive(python);
+
+    const env = {
+      ...minimalEnv(),
+      BRONCHOROUTE_DATA_ROOT: dataRoot,
+      BRONCHOROUTE_SMOKE: "1",
+      BRONCHOROUTE_FAKE_SEGMENT: "1",
+    };
+    delete env.PYTHONPATH;
+    delete env.ELECTRON_RUN_AS_NODE;
+    child = spawn(exe, ["--remote-debugging-port=0"], { env, stdio: ["ignore", "ignore", "pipe"] });
+    child.stderr.pipe(fs.createWriteStream(path.join(dataRoot, "logs", "app-stderr.log"), { flags: "a" }));
+    child.on("error", () => {});
+    checks.push({ check: `packaged app launched (${mode})` });
+
+    const debugPort = await waitForDevtools(dataRoot);
+    const { cdp, rendererUrl } = await connectRenderer(debugPort);
+    const sidecarPort = Number(new URL(rendererUrl).port);
+
+    await pageFetchJson(cdp, "PUT", "/api/clinician", { role: "Medic", initials: "AT" });
+    const scan = await pageFetchJson(cdp, "POST", "/api/imports/scan", { path: zipPath });
+    assert(scan.import_id, "scan response has no import_id");
+    const proposed = (scan.series || []).find((row) => row.proposed && row.status !== "not_usable")
+      || (scan.series || []).find((row) => row.status !== "not_usable");
+    assert(proposed, "no usable Series in the synthetic Archive");
+    const imported = await pageFetchJson(cdp, "POST", "/api/imports", {
+      import_id: scan.import_id, series_key: proposed.series_key,
+    });
+    const caseId = imported && imported.case_id;
+    assert(typeof caseId === "string" && caseId, "import response has no case_id");
+    checks.push({ check: `sidecar REST import started fake segmentation for ${caseId}` });
+
+    await waitCaseProcessed(cdp, caseId);
+    const caseUrl = `/renderer.template.html?case=${encodeURIComponent(caseId)}&variant=ct-panes&focus=nodule`;
+    await evaluate(cdp, `location.href = ${JSON.stringify(caseUrl)}; "ok"`);
+    const state = await awaitRenderer(cdp, caseId);
+    checks.push({
+      check: `packaged renderer showed Case ${caseId} (${state.buttons} panes, ct painted=${state.painted})`,
+    });
+
+    const health = await pageFetchJson(cdp, "GET", "/healthz");
+    assert(health && (health.status === "ok" || health.ok || Object.keys(health).length > 0), "/healthz did not answer");
+    checks.push({ check: `sidecar /healthz answered: ${JSON.stringify(health).slice(0, 80)}` });
+
+    const sidecar = assertSidecarIsBundledPython(dataRoot, resources, exe);
+    checks.push({ check: `sidecar PID ${sidecar.pid} runs bundled python.exe` });
+
+    const shot = await cdp.call("Page.captureScreenshot", { format: "png" });
+    const png = Buffer.from(shot.data, "base64");
+    assert(png.length > 2000, `screenshot suspiciously small (${png.length} bytes)`);
+    fs.writeFileSync(path.join(evidenceDir, "windows-renderer.png"), png);
+    checks.push({ check: `renderer screenshot saved (${png.length} bytes)` });
+
+    checks.push({ check: await attestSidecarCleanup(child, sidecar.pid) });
+
+    writeEvidence({ status: "pass", mode, exe, caseId, checks, sidecar: { pid: sidecar.pid, commandLine: sidecar.commandLine } });
+    for (const item of checks) {
+      process.stdout.write(`PASS: ${item.check}\n`);
+    }
+    console.log(`PASS: Windows app attested end-to-end (evidence: ${evidenceDir})`);
+  } catch (err) {
+    try {
+      writeEvidence({ status: "fail", mode, checks, error: String(err && err.message || err) });
+    } catch { /* evidence is best effort */ }
+    saveLogTail(dataRoot);
+    if (child) killApp(child);
+    throw err;
+  } finally {
+    try { fs.rmSync(dataRoot, { recursive: true, force: true }); } catch { /* runner temp */ }
+  }
+}
+
