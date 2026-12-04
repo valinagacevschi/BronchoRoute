@@ -80,6 +80,7 @@ jobs:
           path: |
             desktop/dist/attestation/attestation.json
             desktop/dist/attestation/windows-renderer.png
+            desktop/dist/attestation/pyspy-dumps.txt
             desktop/dist/attestation/logs/
           if-no-files-found: ignore
 

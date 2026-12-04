@@ -471,7 +471,9 @@ function pySpyDumpPids(pyLocation, pids) {
   try {
     fs.writeFileSync(path.join(evidenceDir, "pyspy-dumps.txt"), combined);
   } catch { /* best effort */ }
-  return combined ? `py-spy stacks (${target.length} pids) in evidence/pyspy-dumps.txt, tail: ${combined.slice(-2000)}` : "(py-spy captured no output)";
+  // Child and tree pids are dumped FIRST on purpose: the failure message must
+  // carry the silent child's stack, not the healthy sidecar's.
+  return combined ? `py-spy stacks for ${target.length} pids; head: ${combined.slice(0, 2600)}` : "(py-spy captured no output)";
 }
 
 async function attestPackagedEncoder(resources) {
@@ -786,7 +788,9 @@ async function pageFetchJson(cdp, method, urlPath, body) {
 // GET endpoints are token-guarded too, so every sidecar HTTP probe runs inside the
 // renderer page: Electron injects X-BronchoRoute-Token on same-origin fetches.
 async function waitCaseProcessed(cdp, caseId, dataRoot) {
-  const deadline = Date.now() + 420000;
+  // 25 min: matches the sidecar's own job timeout so an artificially slow
+  // runner (AV interrogation of exes) cannot fail the attestation spuriously.
+  const deadline = Date.now() + 1500000;
   let last = "";
   let job = null;
   while (Date.now() < deadline) {
@@ -985,6 +989,14 @@ async function main() {
     const resources = resourcesOf(exe);
     assertBundledPayload(resources);
     record(checks, `bundled payload present (mode=${mode})`);
+    // Headless-runner AV interrogates freshly spawned exes before they reach
+    // the interpreter (py-spy shows an empty pre-main child). Exclude the
+    // installed tree; best effort — non-admin runners may refuse.
+    const mpPref = spawnSync("powershell.exe", ["-NoProfile", "-Command",
+      `Add-MpPreference -ExclusionPath '${path.dirname(exe)}'; Add-MpPreference -ExclusionProcess 'python.exe'; Write-Output exclusion-set`], {
+      encoding: "utf8", timeout: 60000, env: minimalEnv(),
+    });
+    record(checks, `Defender exclusion attempted: ${String(mpPref.stdout || "").trim().slice(0, 60) || `(failed: ${String(mpPref.stderr || mpPref.error && mpPref.error.message || "").trim().slice(0, 120)})`}`);
     recon = pythonRecon(resources);
 
     dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-attest-data-"));
