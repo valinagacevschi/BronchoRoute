@@ -85,6 +85,7 @@ def _default_launcher(cmd: list[str], cwd: Path) -> subprocess.Popen:
     return subprocess.Popen(
         cmd,
         cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

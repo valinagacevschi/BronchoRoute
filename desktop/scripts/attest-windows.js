@@ -785,6 +785,15 @@ async function pageFetchJson(cdp, method, urlPath, body) {
   }
 }
 
+async function attestHealth(cdp) {
+  const outcome = await evaluate(cdp, `(async () => {
+    const response = await fetch("/healthz");
+    return { status: response.status, text: await response.text() };
+  })()`);
+  assert(outcome.status >= 200 && outcome.status < 300, `renderer GET /healthz → HTTP ${outcome.status}`);
+  assert(outcome.text === "ok", "renderer GET /healthz returned unexpected body");
+}
+
 // GET endpoints are token-guarded too, so every sidecar HTTP probe runs inside the
 // renderer page: Electron injects X-BronchoRoute-Token on same-origin fetches.
 async function waitCaseProcessed(cdp, caseId, dataRoot) {
@@ -957,6 +966,23 @@ async function selfTest() {
   assert(value === "pong", `self-test echo mismatch: ${value}`);
   cdp.destroy();
   server.close();
+  for (const [status, text, expected] of [[200, "ok", true], [503, "ok", false], [200, "ok\n", false]]) {
+    const fakeCdp = { call: async (_method, { expression }) => ({
+      result: { value: await new Function("fetch", `return ${expression}`)(
+        async (url) => {
+          assert(url === "/healthz", `health self-test requested ${url}`);
+          return { status, text: async () => text };
+        },
+      ) },
+    }) };
+    let passed = true;
+    try {
+      await attestHealth(fakeCdp);
+    } catch {
+      passed = false;
+    }
+    assert(passed === expected, `health self-test mismatch for HTTP ${status} body ${JSON.stringify(text)}`);
+  }
   console.log(`PASS: CDP WebSocket client echo`);
 }
 
@@ -1064,9 +1090,8 @@ async function main() {
     const state = await awaitRenderer(cdp, caseId);
     record(checks, `packaged renderer showed Case ${caseId} (${state.buttons} panes, ct painted=${state.painted})`);
 
-    const health = await pageFetchJson(cdp, "GET", "/healthz");
-    assert(health && (health.status === "ok" || health.ok || Object.keys(health).length > 0), "/healthz did not answer");
-    record(checks, `sidecar /healthz answered: ${JSON.stringify(health).slice(0, 80)}`);
+    await attestHealth(cdp);
+    record(checks, "sidecar /healthz answered: ok");
 
     const sidecar = assertSidecarIsBundledPython(dataRoot, resources, exe);
     record(checks, `sidecar PID ${sidecar.pid} runs bundled python.exe`);
