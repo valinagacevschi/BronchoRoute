@@ -316,6 +316,47 @@ function attestSyntheticArchive(python) {
   return zipPath;
 }
 
+function attestJobImportCanary(resources, python) {
+  // The packaged fake job prints nothing until it dies of old age on the
+  // runner; reproduce its import set and environment outside the sidecar
+  // first: a hang here indicts the bundled python, a pass indicts the
+  // process context the sidecar launches jobs in.
+  const started = Date.now();
+  const result = spawnSync(python, [
+    "-c",
+    "import sys; print('canary: interpreter ok', flush=True);"
+    + " import numpy, nibabel; print('canary: numpy+nibabel ok', flush=True);"
+    + " import repo_root; import app.caseref; import paths;"
+    + " print('canary: caseref ok', flush=True)",
+  ], {
+    encoding: "utf8",
+    timeout: 120000,
+    cwd: path.join(resources, "app", "pipeline"),
+    env: bundledPythonEnv(resources, path.join(os.tmpdir(), `bronchoroute-attest-canary-${process.pid}`)),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const seconds = ((Date.now() - started) / 1000).toFixed(1);
+  const out = String(result.stdout || "").trim().split(/\r?\n/).filter(Boolean);
+  assert(result.status === 0 && out.length >= 3,
+      `job-context python canary failed (status=${result.status}${result.signal ? `, signal=${result.signal}` : ""}, ${seconds}s):`
+      + ` lines=[${out.join(" | ").slice(0, 300)}] err=${String(result.stderr || "").trim().slice(-200)}`);
+  fs.rmSync(path.join(os.tmpdir(), `bronchoroute-attest-canary-${process.pid}`), { recursive: true, force: true });
+  return `bundled python job-context canary passed in ${seconds}s (${out.length} lines)`;
+}
+
+function processFacts(pid) {
+  const script = "$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}';"
+    + " if ($p) { $proc = Get-Process -Id ${pid};"
+    + " Write-Output (\"cpu=$($proc.CPU) threads=$($proc.Threads.Count) start=$($p.CreationDate) cmd=$($p.CommandLine)\".Substring(0, 280)) }"
+    + " else { Write-Output 'gone' }";
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-Command", script], {
+    encoding: "utf8",
+    timeout: 60000,
+    env: minimalEnv(),
+  });
+  return String(result.stdout || "").trim() || "(probe failed)";
+}
+
 async function attestPackagedEncoder(resources) {
   const ffmpegPath = resolveFfmpeg({ packaged: true, resourcesPath: resources });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-attest-ffmpeg-"));
@@ -650,7 +691,8 @@ async function waitCaseProcessed(cdp, caseId) {
     await delay(500);
   }
   fail(`fake segmentation never produced a graph for ${caseId} (/api/cases): ${last}`
-    + ` | latest job: ${JSON.stringify(job).slice(0, 400)}`);
+    + ` | latest job: ${JSON.stringify(job).slice(0, 400)}`
+    + ` | job process facts: ${processFacts(job && job.pid)}`);
 }
 
 function rendererReadyExpression(caseId) {
@@ -824,6 +866,7 @@ async function main() {
 
     const python = path.join(resources, "python", "python.exe");
     record(checks, await attestTotalSegmentatorModule(python, resources, dataRoot));
+    record(checks, attestJobImportCanary(resources, python));
     record(checks, await attestPackagedEncoder(resources));
     const zipPath = attestSyntheticArchive(python);
     record(checks, `synthetic Archive built via bundled python`);
