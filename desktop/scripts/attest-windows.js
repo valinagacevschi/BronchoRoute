@@ -124,6 +124,8 @@ function installedPayload(resources) {
     installedExe(),
     path.join(resources, "python", "python.exe"),
     path.join(resources, "python", "Lib", "os.py"),
+    path.join(resources, "python", "Lib", "urllib"),
+    path.join(resources, "python", "Scripts"),
     path.join(resources, "python", "Lib", "site-packages", "totalsegmentator"),
     path.join(resources, "python", "Lib", "site-packages", "pip"),
     path.join(resources, "ffmpeg", "ffmpeg.exe"),
@@ -159,9 +161,9 @@ async function installOrLocate() {
   if (installer) {
     // The installer payload IS the attestation target. Watch the files, not the
     // wrapper process: poll until the full payload exists, then kill the installer.
-    // Poll for sentinel files AND directory-count quiescence: python.exe lands
-    // early in NSIS extraction, so sentinel-only polling can kill the installer
-    // mid-extract and truncate Lib/site-packages (the <prefix> failure).
+    // Poll for sentinels AND long-quiescence before killing the parked NSIS
+    // wrapper: a 1.5s stability window is a false done under antivirus stalls,
+    // and the kill truncates the tail of the extraction (Lib/urllib, Scripts…).
     const child = spawnPatchedInstall(installer);
     const resources = resourcesOf(installedExe());
     const ready = await until(async () => {
@@ -169,20 +171,22 @@ async function installOrLocate() {
         return undefined;
       }
       const counts = treeCounts(resources);
-      await delay(1500);
-      if (!installedPayload(resources) || treeCounts(resources) !== counts) {
-        return undefined;
+      let stable = true;
+      for (let sample = 0; sample < 4; sample += 1) {
+        await delay(3000);
+        if (!installedPayload(resources) || treeCounts(resources) !== counts) {
+          stable = false;
+          break;
+        }
       }
-      return counts;
-    }, 300000, null);
+      return stable ? counts : undefined;
+    }, 420000, null);
     killApp({ pid: child.pid });
-    if (ready !== undefined) {
-      // Give the installer a last moment if files flushed just before the kill.
-      await delay(1500);
-      assert(installedPayload(resources), `installed payload incomplete at ${resources}`);
-      // oneClick silent installs can auto-run the app; kill any stray instance
-      // before attesting with our own environment.
-      spawnSync("taskkill", ["/F", "/IM", "BronchoRoute.exe"], { stdio: "ignore" });
+    await delay(1500);
+    // oneClick silent installs can auto-run the app; kill any stray instance
+    // before attesting with our own environment.
+    spawnSync("taskkill", ["/F", "/IM", "BronchoRoute.exe"], { stdio: "ignore" });
+    if (ready !== undefined && installedPayload(resources)) {
       return { exe: installedExe(), mode: `nsis:${path.basename(installer)}` };
     }
     hung = true;
