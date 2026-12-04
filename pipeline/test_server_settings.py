@@ -49,6 +49,15 @@ def client(harness):
     return TestClient(app, base_url="http://127.0.0.1")
 
 
+def test_default_launcher_closes_child_stdin(tmp_path, monkeypatch):
+    from app import jobs
+
+    launched = {}
+    monkeypatch.setattr(jobs.subprocess, "Popen", lambda *args, **kwargs: launched.update(kwargs))
+    jobs._default_launcher(["python"], tmp_path)
+    assert launched.get("stdin") == subprocess.DEVNULL
+
+
 def test_healthz_no_data(client):
     cprint("healthz", "cyan")
     res = client.get("/healthz")
