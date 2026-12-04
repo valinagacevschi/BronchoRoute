@@ -850,7 +850,9 @@ async function main() {
     const { cdp, rendererUrl } = await connectRenderer(debugPort);
     const sidecarPort = Number(new URL(rendererUrl).port);
 
-    await pageFetchJson(cdp, "PUT", "/api/clinician", { role: "Medic", initials: "AT" });
+    // validate_clinician checks the raw "role, initials" against the dotted
+    // reviewer grammar, so initials must carry the dots ("A.T.").
+    await pageFetchJson(cdp, "PUT", "/api/clinician", { role: "Medic", initials: "A.T." });
     const scan = await pageFetchJson(cdp, "POST", "/api/imports/scan", { path: zipPath });
     assert(scan.import_id, "scan response has no import_id");
     const proposed = (scan.series || []).find((row) => row.proposed && row.status !== "not_usable")
