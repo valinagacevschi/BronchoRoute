@@ -447,6 +447,33 @@ function pySpyDump(pyLocation, pid) {
   return text ? `py-spy sidecar stack tail: ${text.slice(-1600)}` : "(py-spy captured no output)";
 }
 
+function pySpyDumpPids(pyLocation, pids) {
+  // py-spy the job child AND every python.exe found in the tree at hang time;
+  // write the combined stacks into evidence and return a compact tail.
+  const target = (Array.isArray(pids) ? pids : []).filter((pid) => Number.isInteger(pid) && pid > 0).slice(0, 4);
+  if (!pyLocation || target.length === 0) {
+    return "(py-spy unavailable: no python location or pids)";
+  }
+  const python = path.join(pyLocation, "python.exe");
+  spawnSync(python, ["-m", "pip", "install", "py-spy", "--quiet", "--disable-pip-version-check"], {
+    encoding: "utf8", timeout: 120000, env: minimalEnv(), stdio: ["ignore", "ignore", "ignore"],
+  });
+  const exe = path.join(pyLocation, "Scripts", "py-spy.exe");
+  const pieces = [];
+  for (const pid of target) {
+    const result = spawnSync(exe, ["dump", "--pid", String(pid)], {
+      encoding: "utf8", timeout: 60000, env: minimalEnv(),
+    });
+    const text = String(result.stdout || result.stderr || "").trim();
+    pieces.push(`===== pid ${pid} =====\n${text.slice(0, 2400)}`);
+  }
+  const combined = pieces.join("\n\n");
+  try {
+    fs.writeFileSync(path.join(evidenceDir, "pyspy-dumps.txt"), combined);
+  } catch { /* best effort */ }
+  return combined ? `py-spy stacks (${target.length} pids) in evidence/pyspy-dumps.txt, tail: ${combined.slice(-2000)}` : "(py-spy captured no output)";
+}
+
 async function attestPackagedEncoder(resources) {
   const ffmpegPath = resolveFfmpeg({ packaged: true, resourcesPath: resources });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-attest-ffmpeg-"));
@@ -780,17 +807,22 @@ async function waitCaseProcessed(cdp, caseId, dataRoot) {
     }
     await delay(500);
   }
+  const tree = pythonProcessTree();
+  const treePids = tree.split(/\r?\n/)
+    .map((line) => Number((line.match(/^\s*(\d+)\s+<-/) || [])[1]))
+    .filter((pid) => Number.isInteger(pid) && pid > 0);
   fail(`fake segmentation never produced a graph for ${caseId} (/api/cases): ${last}`
     + ` | latest job: ${JSON.stringify(job).slice(0, 400)}`
     + ` | job process facts: ${processFacts(job && job.pid)}`
-    + ` | python process tree: ${pythonProcessTree()}`
-    + ` | ${pySpyDump(process.env.pythonLocation || "", (() => {
-      try {
-        return Number(fs.readFileSync(path.join(dataRoot, "sidecar.pid"), "utf8").trim());
-      } catch {
-        return 0;
-      }
-    })())}`);
+    + ` | python process tree: ${tree}`
+    + ` | ${pySpyDumpPids(process.env.pythonLocation || "",
+      [job && job.pid, ...treePids, (() => {
+        try {
+          return Number(fs.readFileSync(path.join(dataRoot, "sidecar.pid"), "utf8").trim());
+        } catch {
+          return 0;
+        }
+      })()])}`);
 }
 
 function rendererReadyExpression(caseId) {
