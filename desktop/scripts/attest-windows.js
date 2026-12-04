@@ -357,6 +357,86 @@ function processFacts(pid) {
   return String(result.stdout || "").trim() || "(probe failed)";
 }
 
+function pythonJobSpawnCanary(env) {
+  // Rebuilds app/jobs.py _default_launcher's exact pipeline (PIPE stdout,
+  // merged stderr, text, bufsize 1, daemon reader thread, wait(timeout=0.5)
+  // loop) from a python parent. Variant A uses the same flags as the product;
+  // variant B adds win32 isolation (stdin=DEVNULL, CREATE_NEW_PROCESS_GROUP)
+  // so a passing B against a hanging A proves the exact fix.
+  const childSrc = "import time\\ntime.sleep(0.6)\\nprint('job-child ok', flush=True)";
+  const probe = "import subprocess, threading, time, sys, os\n"
+    + "child_src = sys.argv[1]\n"
+    + "def run(extra):\n"
+    + "    proc = subprocess.Popen([sys.executable, '-c', child_src],"
+    + " stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=os.environ, **extra)\n"
+    + "    lines = []\n"
+    + "    def pump():\n"
+    + "        for line in proc.stdout:\n"
+    + "            lines.append(line.rstrip())\n"
+    + "    threading.Thread(target=pump, daemon=True).start()\n"
+    + "    deadline = time.monotonic() + 25\n"
+    + "    while True:\n"
+    + "        try:\n"
+    + "            code = proc.wait(timeout=0.5)\n"
+    + "            break\n"
+    + "        except subprocess.TimeoutExpired:\n"
+    + "            if time.monotonic() > deadline:\n"
+    + "                proc.kill()\n"
+    + "                return None, lines\n"
+    + "    return code, lines\n"
+    + "a_code, a_lines = run({})\n"
+    + "b_code, b_lines = run({'stdin': subprocess.DEVNULL,"
+    + " 'creationflags': getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)})\n"
+    + "print('POPENCANARY-A code=%r lines=%r' % (a_code, a_lines), flush=True)\n"
+    + "print('POPENCANARY-B code=%r lines=%r' % (b_code, b_lines), flush=True)\n";
+  const started = Date.now();
+  const result = spawnSync(env.PYTHONLOCATION
+    ? path.join(env.PYTHONLOCATION, "python.exe")
+    : "python.exe", ["-c", probe, childSrc], {
+    encoding: "utf8",
+    timeout: 150000,
+    env,
+    cwd: path.join(desktop, "dist", "win-unpacked", "resources", "app", "pipeline"),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const seconds = ((Date.now() - started) / 1000).toFixed(1);
+  const out = String(result.stdout || "").trim().split(/\r?\n/).filter(Boolean);
+  const line = (tag) => out.find((row) => row.startsWith(tag));
+  if (result.status !== 0 || !out.some((row) => row.startsWith("POPENCANARY-"))) {
+    fail(`Popen canary could not run (${seconds}s, status=${result.status}):`
+      + ` ${String(result.stderr || "").trim().slice(-300)}`);
+  }
+  const a = line("POPENCANARY-A");
+  const b = line("POPENCANARY-B");
+  const aHangs = a && a.includes("code=None");
+  const bOk = b && b.includes("code=0") && b.includes("'job-child ok'");
+  return { a, b, aHangs, bOk, seconds };
+}
+
+function pySpyDump(pyLocation, pid) {
+  if (!pyLocation || !Number.isInteger(pid) || pid <= 0) {
+    return "(py-spy unavailable: no python location or pid)";
+  }
+  const python = path.join(pyLocation, "python.exe");
+  spawnSync(python, ["-m", "pip", "install", "py-spy", "--quiet", "--disable-pip-version-check"], {
+    encoding: "utf8",
+    timeout: 120000,
+    env: minimalEnv(),
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  const exe = path.join(pyLocation, "Scripts", "py-spy.exe");
+  const result = spawnSync(exe, ["dump", "--pid", String(pid)], {
+    encoding: "utf8",
+    timeout: 60000,
+    env: minimalEnv(),
+  });
+  const text = String(result.stdout || result.stderr || "").trim();
+  try {
+    fs.writeFileSync(path.join(evidenceDir, "pyspy-sidecar.txt"), text);
+  } catch { /* best effort */ }
+  return text ? `py-spy sidecar stack tail: ${text.slice(-1600)}` : "(py-spy captured no output)";
+}
+
 async function attestPackagedEncoder(resources) {
   const ffmpegPath = resolveFfmpeg({ packaged: true, resourcesPath: resources });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-attest-ffmpeg-"));
@@ -668,7 +748,7 @@ async function pageFetchJson(cdp, method, urlPath, body) {
 
 // GET endpoints are token-guarded too, so every sidecar HTTP probe runs inside the
 // renderer page: Electron injects X-BronchoRoute-Token on same-origin fetches.
-async function waitCaseProcessed(cdp, caseId) {
+async function waitCaseProcessed(cdp, caseId, dataRoot) {
   const deadline = Date.now() + 420000;
   let last = "";
   let job = null;
@@ -692,7 +772,14 @@ async function waitCaseProcessed(cdp, caseId) {
   }
   fail(`fake segmentation never produced a graph for ${caseId} (/api/cases): ${last}`
     + ` | latest job: ${JSON.stringify(job).slice(0, 400)}`
-    + ` | job process facts: ${processFacts(job && job.pid)}`);
+    + ` | job process facts: ${processFacts(job && job.pid)}`
+    + ` | ${pySpyDump(process.env.pythonLocation || "", (() => {
+      try {
+        return Number(fs.readFileSync(path.join(dataRoot, "sidecar.pid"), "utf8").trim());
+      } catch {
+        return 0;
+      }
+    })())}`);
 }
 
 function rendererReadyExpression(caseId) {
@@ -864,6 +951,10 @@ async function main() {
       JSON.stringify({ updates_enabled: false, disclaimer_ack: true }),
     );
 
+    const jobEnv = { ...minimalEnv(), PYTHONLOCATION: process.env.pythonLocation || "" };
+    const popen = pythonJobSpawnCanary(jobEnv);
+    record(checks, `Popen canary in ${popen.seconds}s | A(product flags): ${popen.a} | B(isolation flags): ${popen.b}`);
+
     const python = path.join(resources, "python", "python.exe");
     record(checks, await attestTotalSegmentatorModule(python, resources, dataRoot));
     record(checks, attestJobImportCanary(resources, python));
@@ -912,7 +1003,7 @@ async function main() {
     assert(typeof caseId === "string" && caseId, "import response has no case_id");
     record(checks, `sidecar REST import started fake segmentation for ${caseId}`);
 
-    await waitCaseProcessed(cdp, caseId);
+    await waitCaseProcessed(cdp, caseId, dataRoot);
     const caseUrl = `/renderer.template.html?case=${encodeURIComponent(caseId)}&variant=ct-panes&focus=nodule`;
     await evaluate(cdp, `location.href = ${JSON.stringify(caseUrl)}; "ok"`);
     const state = await awaitRenderer(cdp, caseId);
