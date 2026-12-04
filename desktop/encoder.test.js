@@ -268,6 +268,9 @@ test("ffmpegVideoArgs defaults the encoder to the running platform", () => {
   const { ffmpegVideoArgs } = require("./encoder");
   const args = ffmpegVideoArgs({ width: 1280, height: 720, fps: 30, outPath: "out.mp4" });
   const platform = process.platform;
-  assert.equal(args.indexOf("-c:v"), 8);
+  assert.equal(args[0], "-f");
+  assert.equal(args[2], "-c:v");
+  assert.equal(args[3], "mjpeg");
+  assert.equal(args[8], "-c:v");
   assert.equal(args[9], platform === "win32" ? "libx264" : "h264_videotoolbox");
 });
