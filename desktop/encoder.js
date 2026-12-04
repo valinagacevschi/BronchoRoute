@@ -17,8 +17,9 @@ function h264Encoder(platform) {
   return platform === "win32" ? "libx264" : "h264_videotoolbox";
 }
 
-function ffmpegVideoArgs({ width, height, fps, outPath, platform }) {
-  const encoder = h264Encoder(platform);
+function ffmpegVideoArgs({ width, height, fps, outPath, platform: platformOption }) {
+  // Callers that omit platform (test harnesses) still get a sane encoder.
+  const encoder = h264Encoder(platformOption || process.platform);
   const rate = String(fps);
   return [
     "-f", "image2pipe",

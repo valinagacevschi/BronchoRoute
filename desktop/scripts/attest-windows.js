@@ -330,6 +330,8 @@ async function attestPackagedEncoder(resources) {
       width: 1280,
       height: 720,
       fps: 30,
+      // Same contract as the app (main.js): explicit platform selects libx264.
+      platform: process.platform,
       spawn: (command, args, options) => {
         const child = spawn(command, args, {
           ...options,

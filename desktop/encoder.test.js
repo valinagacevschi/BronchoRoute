@@ -261,3 +261,13 @@ test("encoder cancel leaves no file", { timeout: 30_000 }, async (t) => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/* Regression: a caller that omits platform gets a sane encoder, not "undefined". */
+
+test("ffmpegVideoArgs defaults the encoder to the running platform", () => {
+  const { ffmpegVideoArgs } = require("./encoder");
+  const args = ffmpegVideoArgs({ width: 1280, height: 720, fps: 30, outPath: "out.mp4" });
+  const platform = process.platform;
+  assert.equal(args.indexOf("-c:v"), 8);
+  assert.equal(args[9], platform === "win32" ? "libx264" : "h264_videotoolbox");
+});
