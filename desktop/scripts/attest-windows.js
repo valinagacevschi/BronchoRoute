@@ -326,7 +326,7 @@ function attestJobImportCanary(resources, python) {
     "-c",
     "import sys; print('canary: interpreter ok', flush=True);"
     + " import numpy, nibabel; print('canary: numpy+nibabel ok', flush=True);"
-    + " import repo_root; import app.caseref; import paths;"
+    + " import repo_root; repo_root.ensure(); from app.caseref import CaseRef; import paths;"
     + " print('canary: caseref ok', flush=True)",
   ], {
     encoding: "utf8",
