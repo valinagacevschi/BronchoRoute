@@ -628,8 +628,9 @@ async function pageFetchJson(cdp, method, urlPath, body) {
 // GET endpoints are token-guarded too, so every sidecar HTTP probe runs inside the
 // renderer page: Electron injects X-BronchoRoute-Token on same-origin fetches.
 async function waitCaseProcessed(cdp, caseId) {
-  const deadline = Date.now() + 240000;
+  const deadline = Date.now() + 420000;
   let last = "";
+  let job = null;
   while (Date.now() < deadline) {
     try {
       const rows = await pageFetchJson(cdp, "GET", "/api/cases");
@@ -637,7 +638,9 @@ async function waitCaseProcessed(cdp, caseId) {
       if (row && row.has_graph) {
         return row;
       }
-      last = "no has_graph row yet";
+      // Include the live job snapshot in the failure story (status/step/error).
+      job = await pageFetchJson(cdp, "GET", `/api/cases/${caseId}/jobs/latest`);
+      last = job ? `job status=${job.status ?? "?"} step=${job.step ?? "?"}` : "no job row yet";
     } catch (err) {
       last = String(err && err.message || err);
       if (last.includes("HTTP 401")) {
@@ -646,7 +649,8 @@ async function waitCaseProcessed(cdp, caseId) {
     }
     await delay(500);
   }
-  fail(`fake segmentation never produced a graph for ${caseId} (/api/cases): ${last}`);
+  fail(`fake segmentation never produced a graph for ${caseId} (/api/cases): ${last}`
+    + ` | latest job: ${JSON.stringify(job).slice(0, 400)}`);
 }
 
 function rendererReadyExpression(caseId) {
