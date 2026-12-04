@@ -749,6 +749,11 @@ function saveLogTail(dataRoot) {
   } catch { /* best effort */ }
 }
 
+function record(checks, check) {
+  checks.push({ check });
+  process.stdout.write(`PASS: ${check}\n`);
+}
+
 /* Self-test: a tiny WebSocket echo server proves the CDP client on any OS. */
 
 async function selfTest() {
@@ -803,7 +808,7 @@ async function main() {
     ({ exe, mode } = await installOrLocate());
     const resources = resourcesOf(exe);
     assertBundledPayload(resources);
-    checks.push({ check: "bundled payload present", mode, exe });
+    record(checks, `bundled payload present (mode=${mode})`);
     recon = pythonRecon(resources);
 
     dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-attest-data-"));
@@ -814,9 +819,10 @@ async function main() {
     );
 
     const python = path.join(resources, "python", "python.exe");
-    checks.push({ check: await attestTotalSegmentatorModule(python, resources, dataRoot) });
-    checks.push({ check: await attestPackagedEncoder(resources) });
+    record(checks, await attestTotalSegmentatorModule(python, resources, dataRoot));
+    record(checks, await attestPackagedEncoder(resources));
     const zipPath = attestSyntheticArchive(python);
+    record(checks, `synthetic Archive built via bundled python`);
 
     const env = {
       ...minimalEnv(),
@@ -826,10 +832,19 @@ async function main() {
     };
     delete env.PYTHONPATH;
     delete env.ELECTRON_RUN_AS_NODE;
-    child = spawn(exe, ["--remote-debugging-port=0"], { env, stdio: ["ignore", "ignore", "pipe"] });
-    child.stderr.pipe(fs.createWriteStream(path.join(dataRoot, "logs", "app-stderr.log"), { flags: "a" }));
+    // mkdir before spawn: the packaged app prints GPU warnings before its own
+    // launch() creates dataRoot/logs, and a lazily-opening stderr WriteStream
+    // must never crash the harness (happened on the headless runner).
+    fs.mkdirSync(path.join(dataRoot, "logs"), { recursive: true });
+    const stderrLog = fs.createWriteStream(path.join(dataRoot, "logs", "app-stderr.log"), { flags: "a" });
+    stderrLog.on("error", () => {});
+    child = spawn(exe, ["--disable-gpu", "--remote-debugging-port=0"], {
+      env,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    child.stderr.pipe(stderrLog);
     child.on("error", () => {});
-    checks.push({ check: `packaged app launched (${mode})` });
+    record(checks, `packaged app launched (${mode}, disable-gpu for headless runner)`);
 
     const debugPort = await waitForDevtools(dataRoot);
     const { cdp, rendererUrl } = await connectRenderer(debugPort);
@@ -846,30 +861,28 @@ async function main() {
     });
     const caseId = imported && imported.case_id;
     assert(typeof caseId === "string" && caseId, "import response has no case_id");
-    checks.push({ check: `sidecar REST import started fake segmentation for ${caseId}` });
+    record(checks, `sidecar REST import started fake segmentation for ${caseId}`);
 
     await waitCaseProcessed(cdp, caseId);
     const caseUrl = `/renderer.template.html?case=${encodeURIComponent(caseId)}&variant=ct-panes&focus=nodule`;
     await evaluate(cdp, `location.href = ${JSON.stringify(caseUrl)}; "ok"`);
     const state = await awaitRenderer(cdp, caseId);
-    checks.push({
-      check: `packaged renderer showed Case ${caseId} (${state.buttons} panes, ct painted=${state.painted})`,
-    });
+    record(checks, `packaged renderer showed Case ${caseId} (${state.buttons} panes, ct painted=${state.painted})`);
 
     const health = await pageFetchJson(cdp, "GET", "/healthz");
     assert(health && (health.status === "ok" || health.ok || Object.keys(health).length > 0), "/healthz did not answer");
-    checks.push({ check: `sidecar /healthz answered: ${JSON.stringify(health).slice(0, 80)}` });
+    record(checks, `sidecar /healthz answered: ${JSON.stringify(health).slice(0, 80)}`);
 
     const sidecar = assertSidecarIsBundledPython(dataRoot, resources, exe);
-    checks.push({ check: `sidecar PID ${sidecar.pid} runs bundled python.exe` });
+    record(checks, `sidecar PID ${sidecar.pid} runs bundled python.exe`);
 
     const shot = await cdp.call("Page.captureScreenshot", { format: "png" });
     const png = Buffer.from(shot.data, "base64");
     assert(png.length > 2000, `screenshot suspiciously small (${png.length} bytes)`);
     fs.writeFileSync(path.join(evidenceDir, "windows-renderer.png"), png);
-    checks.push({ check: `renderer screenshot saved (${png.length} bytes)` });
+    record(checks, `renderer screenshot saved (${png.length} bytes)`);
 
-    checks.push({ check: await attestSidecarCleanup(child, sidecar.pid) });
+    record(checks, await attestSidecarCleanup(child, sidecar.pid));
 
     writeEvidence({ status: "pass", mode, exe, caseId, checks, recon, sidecar: { pid: sidecar.pid, commandLine: sidecar.commandLine } });
     for (const item of checks) {
