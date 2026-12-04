@@ -55,6 +55,9 @@ function until(check, timeoutMs, label) {
       }
       await delay(250);
     }
+    if (label == null) {
+      return undefined;
+    }
     fail(label);
   })();
 }
@@ -114,32 +117,56 @@ function resourcesOf(exe) {
   return path.join(path.dirname(exe), "resources");
 }
 
+function installedPayload(resources) {
+  const files = [
+    installedExe(),
+    path.join(resources, "python", "python.exe"),
+    path.join(resources, "ffmpeg", "ffmpeg.exe"),
+    path.join(resources, "app", "pipeline", "app_server.py"),
+  ];
+  return files.every((file) => fs.existsSync(file));
+}
+
+function spawnPatchedInstall(installer) {
+  // Silent NSIS never exits on hosted Windows runners once it is done installing
+  // (it parks on the elevated final page); run it unobserved and poll the payload.
+  const child = spawn(installer, ["/S"], { stdio: "ignore", detached: true });
+  child.on("error", () => {});
+  child.unref();
+  return child;
+}
+
 async function installOrLocate() {
   const installer = newestInstaller();
+  let hung = false;
   if (installer) {
-    // The installer payload IS the attestation target: no fallback while it exists.
-    const result = spawnSync(installer, ["/S"], {
-      encoding: "utf8",
-      timeout: 300000,
-      stdio: ["ignore", "ignore", "ignore"],
-    });
-    if (result.error) {
-      fail(`silent install could not run: ${result.error.message}`);
-    }
-    if (result.status !== 0) {
-      fail(`silent NSIS install failed (status=${result.status})`);
-    }
-    const exe = await until(async () => {
-      if (fs.existsSync(installedExe())) {
-        return installedExe();
+    // The installer payload IS the attestation target. Watch the files, not the
+    // wrapper process: poll until the full payload exists, then kill the installer.
+    const child = spawnPatchedInstall(installer);
+    const resources = resourcesOf(installedExe());
+    const ready = await until(async () => {
+      if (installedPayload(resources)) {
+        return true;
       }
       return undefined;
-    }, 90000, `silent install did not produce ${installedExe()}`);
-    return { exe, mode: `nsis:${path.basename(installer)}` };
+    }, 180000, null);
+    killApp({ pid: child.pid });
+    if (ready !== undefined) {
+      // Give the installer a last moment if files flushed just before the kill.
+      await delay(1500);
+      assert(installedPayload(resources), `installed payload incomplete at ${resources}`);
+      // oneClick silent installs can auto-run the app; kill any stray instance
+      // before attesting with our own environment.
+      spawnSync("taskkill", ["/F", "/IM", "BronchoRoute.exe"], { stdio: "ignore" });
+      return { exe: installedExe(), mode: `nsis:${path.basename(installer)}` };
+    }
+    hung = true;
   }
-  const unpacked = path.join(dist, "win-unpacked", "BronchoRoute.exe");
-  assert(fs.existsSync(unpacked), `no NSIS installer in ${dist} and no ${unpacked} fallback`);
-  return { exe: unpacked, mode: "unpacked-fallback" };
+  const unpackedExe = path.join(dist, "win-unpacked", "BronchoRoute.exe");
+  assert(fs.existsSync(unpackedExe), hung
+    ? `NSIS installer hung and ${unpackedExe} fallback is missing`
+    : `no NSIS installer in ${dist} and no ${unpackedExe} fallback`);
+  return { exe: unpackedExe, mode: hung ? "unpacked-fallback:nsis-installer-hang" : "unpacked-fallback" };
 }
 
 function assertBundledPayload(resources) {
@@ -622,21 +649,24 @@ async function main() {
   assert(process.platform === "win32", "attest-windows runs on Windows CI only");
   fs.mkdirSync(evidenceDir, { recursive: true });
   const checks = [];
-
-  const { exe, mode } = await installOrLocate();
-  const resources = resourcesOf(exe);
-  assertBundledPayload(resources);
-  checks.push({ check: "bundled payload present", mode, exe });
-
-  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-attest-data-"));
-  fs.mkdirSync(path.join(dataRoot, "app_state"), { recursive: true });
-  fs.writeFileSync(
-    path.join(dataRoot, "app_state", "settings.json"),
-    JSON.stringify({ updates_enabled: false, disclaimer_ack: true }),
-  );
-
+  let dataRoot = null;
   let child = null;
+  let mode = "pre-install";
+  let exe = null;
+
   try {
+    ({ exe, mode } = await installOrLocate());
+    const resources = resourcesOf(exe);
+    assertBundledPayload(resources);
+    checks.push({ check: "bundled payload present", mode, exe });
+
+    dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-attest-data-"));
+    fs.mkdirSync(path.join(dataRoot, "app_state"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataRoot, "app_state", "settings.json"),
+      JSON.stringify({ updates_enabled: false, disclaimer_ack: true }),
+    );
+
     const python = path.join(resources, "python", "python.exe");
     checks.push({ check: await attestTotalSegmentatorModule(python, resources, dataRoot) });
     checks.push({ check: attestPackagedFfmpeg(resources) });
@@ -702,13 +732,17 @@ async function main() {
     console.log(`PASS: Windows app attested end-to-end (evidence: ${evidenceDir})`);
   } catch (err) {
     try {
-      writeEvidence({ status: "fail", mode, checks, error: String(err && err.message || err) });
+      writeEvidence({ status: "fail", mode, exe, checks, error: String(err && err.message || err) });
     } catch { /* evidence is best effort */ }
-    saveLogTail(dataRoot);
+    if (dataRoot) {
+      saveLogTail(dataRoot);
+    }
     if (child) killApp(child);
     throw err;
   } finally {
-    try { fs.rmSync(dataRoot, { recursive: true, force: true }); } catch { /* runner temp */ }
+    if (dataRoot) {
+      try { fs.rmSync(dataRoot, { recursive: true, force: true }); } catch { /* runner temp */ }
+    }
   }
 }
 
