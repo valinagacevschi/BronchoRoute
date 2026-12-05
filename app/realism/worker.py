@@ -39,7 +39,7 @@ from app.realism.poses import (
 PROTOCOL = "realism-v2"
 STEPS = 12
 GROUP_JOIN_MM = 3.0
-MODEL_SHA256 = "419adbd774b0c0dad2eae9746c923b4f9265d5f1ab3a908fef9b3b2a784b58df"
+MODEL_SHA256 = "70dfd24bdd593e12ec56c020ebb16318e7ca92a5a13dcb2012491470062b58c5"
 PNG_NAME_RE = re.compile(r"^group-\d+$")
 
 _hash_cache: dict[tuple[str, int, float], str] = {}
@@ -81,7 +81,7 @@ def resolve_model_path() -> Path | None:
     env = os.environ.get("BRONCHOROUTE_REALISM_MODEL", "").strip()
     if env:
         return Path(env).expanduser()
-    candidate = Path(paths.PIPELINE) / "models" / "realism" / "broncho-flow-int8.onnx"
+    candidate = Path(paths.PIPELINE) / "models" / "realism" / "unet-ct-int8.onnx"
     return candidate
 
 

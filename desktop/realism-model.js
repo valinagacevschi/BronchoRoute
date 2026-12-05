@@ -1,19 +1,27 @@
 // Changes: export MODEL so the sidecar env uses the same file name (#67).
-// Changes: default model base URL is the public GitHub release, same as weights.js; the private mirror is env-only (BRONCHOROUTE_MODELS_BASE_URL).
+// Changes: realism checkpoint moved to the HF repo asandeistefan/broncho-sim2real (unet-ct-int8.onnx).
+// Changes: the previous GitHub-release checkpoint is detected as outdated and replaced on download.
 "use strict";
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
 const path = require("node:path");
-const MODEL = "broncho-flow-int8.onnx";
-const DEFAULTS = { expectedBytes: 580180539, expectedSha: "419adbd774b0c0dad2eae9746c923b4f9265d5f1ab3a908fef9b3b2a784b58df" };
+const MODEL = "unet-ct-int8.onnx";
+const LEGACY_MODEL = "broncho-flow-int8.onnx";
+const DEFAULTS = { expectedBytes: 102857715, expectedSha: "70dfd24bdd593e12ec56c020ebb16318e7ca92a5a13dcb2012491470062b58c5" };
 function failure(code) { const e = new Error(code); e.code = code; return e; }
 function checksumError() { return failure("checksum"); }
 function cancelledError() { return failure("cancelled"); }
 function interruptedError() { return failure("interrupted"); }
 function throwIfAborted(signal) { if (signal?.aborted) throw cancelledError(); }
 function modelPath(dataRoot) { return path.join(dataRoot, "models", "realism", MODEL); }
+function hasLegacy(dir) { return fs.existsSync(path.join(dir, LEGACY_MODEL)); }
+function removeLegacy(dir) {
+  for (const name of [LEGACY_MODEL + "", LEGACY_MODEL + ".partial", LEGACY_MODEL + ".verified"]) {
+    fs.rmSync(path.join(dir, name), { force: true });
+  }
+}
 function status(dataRoot, options = {}) {
   const { expectedBytes, expectedSha } = { ...DEFAULTS, ...options };
   const dest = modelPath(dataRoot);
@@ -35,6 +43,8 @@ function status(dataRoot, options = {}) {
     }
   } else if (fs.existsSync(dest + ".partial")) {
     state = "partial"; bytes = fs.statSync(dest + ".partial").size;
+  } else if (hasLegacy(path.dirname(dest))) {
+    state = "outdated";
   }
   return { state, bytes, total: expectedBytes };
 }
@@ -246,7 +256,8 @@ async function downloadOne({ url, dest, expectedBytes, expectedSha, key, signal,
 async function download(options) {
   const { dataRoot, key, signal, onProgress = () => {}, expectedBytes, expectedSha } = { ...DEFAULTS, ...options };
   const dest = modelPath(dataRoot);
-  const base = options.baseUrl || process.env.BRONCHOROUTE_MODELS_BASE_URL || "https://github.com/valinagacevschi/BronchoRoute/releases/download/weights-v1/";
+  const base = options.baseUrl || process.env.BRONCHOROUTE_MODELS_BASE_URL || "https://huggingface.co/asandeistefan/broncho-sim2real/resolve/main/";
+  removeLegacy(path.dirname(dest));
   try {
     await downloadOne({ url: new URL(MODEL, base.endsWith("/") ? base : base + "/").href,
       dest: dest + ".partial", expectedBytes, expectedSha, key, signal,
@@ -261,6 +272,7 @@ async function download(options) {
 function remove(dataRoot) {
   const dest = modelPath(dataRoot);
   for (const suffix of ["", ".partial", ".verified"]) fs.rmSync(dest + suffix, { force: true });
+  removeLegacy(path.dirname(dest));
 }
 function keyStore(userData, safeStorage) {
   const file = path.join(userData, "realism-key.bin");

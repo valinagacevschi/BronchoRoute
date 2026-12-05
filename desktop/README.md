@@ -57,8 +57,10 @@ release` commands and does not run them.
 
 ## Realism model
 
-The realism model (`broncho-flow-int8.onnx`, 580 MB) downloads into
-`<data root>/models/realism` from the Settings "Realistic fork views" row.
+The realism model (`unet-ct-int8.onnx`, 98 MB, from the
+[Hugging Face repo](https://huggingface.co/asandeistefan/broncho-sim2real))
+downloads into `<data root>/models/realism` from the Settings "Realistic fork
+views" row.
 Download and Remove toggle: Download shows when the model is missing, Remove when
 it is verified installed. Set `BRONCHOROUTE_MODELS_BASE_URL` to download from a
 mirror other than the GitHub Release. Dev/`npm start` can use a local pipeline

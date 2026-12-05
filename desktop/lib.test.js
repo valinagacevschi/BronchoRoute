@@ -114,7 +114,7 @@ test("buildSidecarEnv points the sidecar at the downloaded realism model", () =>
   });
   assert.equal(
     env.BRONCHOROUTE_REALISM_MODEL,
-    path.join("/data", "models", "realism", "broncho-flow-int8.onnx"),
+    path.join("/data", "models", "realism", "unet-ct-int8.onnx"),
   );
 });
 

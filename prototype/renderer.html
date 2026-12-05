@@ -984,9 +984,10 @@ if (typeof realismBridge?.realismModelStatus === "function") {
   const render = result => {
     const errors = { checksum: "Checksum failed", interrupted: "Download failed", cancelled: "Download cancelled" };
     const installed = !busy && !result.error && result.state === "verified";
-    el("status").textContent = busy ? `${percent}%` : result.error ? (errors[result.error] || "Download cancelled") : installed ? "Downloaded" : "Not installed";
+    const outdated = !busy && !result.error && result.state === "outdated";
+    el("status").textContent = busy ? `${percent}%` : result.error ? (errors[result.error] || "Download cancelled") : installed ? "Downloaded" : outdated ? "New version available" : "Not installed";
     el("download").hidden = busy || installed;
-    el("remove").hidden = busy || !installed;
+    el("remove").hidden = busy || !(installed || outdated);
     el("cancel").hidden = !busy;
   };
   const refresh = async () => { try { render(await realismBridge.realismModelStatus()); } catch { render({ error: "interrupted" }); } };
