@@ -1,4 +1,5 @@
 // Changes: wrap electron-updater; ask before download/install; read updates_enabled; 2 GiB guard.
+// Changes: manual Check for Updates (ignores updates_enabled, dialogs, one check at a time).
 "use strict";
 
 const fs = require("node:fs");
@@ -173,7 +174,7 @@ function setDockProgress(browserWindow, percent) {
   browserWindow.setProgressBar(Math.min(1, Math.max(0, percent / 100)));
 }
 
-async function maybeCheckForUpdates(options) {
+async function runUpdateCheck(options) {
   const packaged = options && options.packaged === true;
   const updatesEnabled = options && options.updatesEnabled === true;
   const updater = options && options.updater;
@@ -308,6 +309,45 @@ async function maybeCheckForUpdates(options) {
       .then(() => updater.checkForUpdates())
       .catch(onError);
   });
+}
+
+let checkInFlight = false;
+
+async function maybeCheckForUpdates(options) {
+  const manual = Boolean(options && options.manual === true);
+  const dialog = options && options.dialog;
+  const browserWindow = options && options.browserWindow;
+  const notice = (message) => showBox(dialog, browserWindow, {
+    type: "info",
+    buttons: ["OK"],
+    defaultId: 0,
+    title: "BronchoRoute",
+    message,
+  });
+
+  if (manual && !(options && options.packaged === true)) {
+    await notice("Updates are only available in the packaged app.");
+    return { checked: false, notPackaged: true };
+  }
+  if (checkInFlight) {
+    if (manual) {
+      await notice("An update check is already in progress.");
+    }
+    return { checked: false, busy: true };
+  }
+  checkInFlight = true;
+  let result;
+  try {
+    result = await runUpdateCheck(manual ? { ...options, updatesEnabled: true } : options);
+  } finally {
+    checkInFlight = false;
+  }
+  if (manual && result.error) {
+    await notice("BronchoRoute could not check for updates. Try again later.");
+  } else if (manual && result.available === false) {
+    await notice("You are up to date.");
+  }
+  return result;
 }
 
 module.exports = {

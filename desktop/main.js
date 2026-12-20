@@ -1,9 +1,11 @@
+// Changes: update-check failures are logged to stderr; the manual check shows an error dialog.
 // Changes: save and record IPC return file sizes for the usage trace.
 // Changes: start the App session after health and export traces to Downloads over IPC.
 // Changes: desktop window opens the editing page, not the read-only viewer (#70).
 // Changes: drop first-launch disclaimer overlay; FileVault note shows on its own.
 // Changes: splash and disclaimer/FileVault overlays follow viewer theme tokens.
 // Changes: check GitHub Releases after load when updates_enabled; ask before download/install.
+// Changes: app menu "Check for Updates…" runs the same check on demand.
 // Changes: download mirrored weights before packaged processing.
 // Changes: Record IPC saves an MP4 under Movies/BronchoRoute and cancels if the window closes.
 // Changes: native Save image dialog under Pictures/BronchoRoute; never log the path.
@@ -66,6 +68,7 @@ const {
   maybeCheckForUpdates,
   readUpdatesEnabled,
   settingsFilePath,
+  stripPaths,
 } = require("./updater");
 
 app.setName("BronchoRoute");
@@ -798,7 +801,20 @@ function installWeights() {
 function installArchiveMenu() {
   ipcMain.handle("bronchoroute:open-archive", event => openArchive(event));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { role: "appMenu" },
+    { label: app.name, submenu: [
+      { role: "about" },
+      { label: "Check for Updates…", click: () => { checkForUpdatesManually(); } },
+      { type: "separator" },
+      ...(process.platform === "darwin" ? [
+        { role: "services" },
+        { type: "separator" },
+        { role: "hide" },
+        { role: "hideOthers" },
+        { role: "unhide" },
+        { type: "separator" },
+      ] : []),
+      { role: "quit" },
+    ] },
     { label: "File", submenu: [
       { label: "Open Archive…", accelerator: "CmdOrCtrl+O", click: () => {
         openArchive({ sender: mainWindow.webContents }).catch(() => {});
@@ -851,13 +867,20 @@ async function launch() {
   };
 }
 
+function loadUpdater() {
+  try {
+    return configureUpdater(require("electron-updater").autoUpdater);
+  } catch (err) {
+    return null;
+  }
+}
+
 function startUpdateCheck(dataRoot) {
   const updatesEnabled = readUpdatesEnabled(settingsFilePath(dataRoot));
   let updater = null;
   if (app.isPackaged && updatesEnabled === true) {
-    try {
-      updater = configureUpdater(require("electron-updater").autoUpdater);
-    } catch (err) {
+    updater = loadUpdater();
+    if (!updater) {
       process.stderr.write("update check skipped: electron-updater unavailable\n");
       return;
     }
@@ -868,7 +891,27 @@ function startUpdateCheck(dataRoot) {
     updater,
     dialog,
     browserWindow: mainWindow,
-  }).catch(() => {});
+  }).catch((err) => {
+    process.stderr.write(`update check failed: ${stripPaths(String((err && err.message) || err))}\n`);
+  });
+}
+
+async function checkForUpdatesManually() {
+  const updater = app.isPackaged ? loadUpdater() : null;
+  if (app.isPackaged && !updater) {
+    dialog.showErrorBox("BronchoRoute", "The updater is unavailable in this build.");
+    return;
+  }
+  await maybeCheckForUpdates({
+    manual: true,
+    packaged: app.isPackaged,
+    updater,
+    dialog,
+    browserWindow: mainWindow,
+  }).catch((err) => {
+    process.stderr.write(`update check failed: ${stripPaths(String((err && err.message) || err))}\n`);
+    dialog.showErrorBox("BronchoRoute", "Could not check for updates. Try again later.");
+  });
 }
 
 async function start() {
