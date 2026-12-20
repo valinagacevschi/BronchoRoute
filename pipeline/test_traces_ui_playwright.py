@@ -348,6 +348,33 @@ def test_endoluminal_view_change_is_traced_once_and_idle_posts_no_motion(server,
         browser.close()
 
 
+def test_endoluminal_motion_emits_one_route_position_burst(server, tmp_pipeline):
+    _put_settings(server, {"record_traces": True})
+    with _playwright_or_skip()() as playwright:
+        browser, page, errors = _open_viewer(playwright, server)
+        frame = _open_endoluminal(page)
+        time.sleep(1.5)
+        moves = len(_named(tmp_pipeline, "route_position"))
+        # Hold ArrowUp in the endoluminal panel: the station advances along the route.
+        frame.focus()
+        page.keyboard.down("ArrowUp")
+        time.sleep(1)
+        page.keyboard.up("ArrowUp")
+        found = _wait_for_count(tmp_pipeline, "route_position", moves + 1)
+        assert len(found) >= moves + 1
+        data = found[-1]["data"]
+        assert data["count"] >= 1
+        for key in ("start", "end"):
+            assert len(data[key]) == 3 and all(isinstance(v, (int, float)) for v in data[key])
+        assert data["start"] != data["end"], "the station must have moved"
+        # Standing still after the burst must not emit another one.
+        settled = len(_named(tmp_pipeline, "route_position"))
+        time.sleep(2)
+        assert len(_named(tmp_pipeline, "route_position")) == settled
+        assert not errors, errors
+        browser.close()
+
+
 def test_note_carries_position_and_endoluminal_station(server, tmp_pipeline):
     _put_settings(server, {"record_traces": True})
     with _playwright_or_skip()() as playwright:
