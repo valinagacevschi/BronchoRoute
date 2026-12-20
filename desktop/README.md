@@ -96,7 +96,7 @@ Assets on the release:
 | Platform | Files |
 |---|---|
 | Windows x64 | `BronchoRoute-<v>-x64.exe`, `.exe.blockmap`, `latest.yml` |
-| macOS arm64 | `BronchoRoute-<v>-arm64.zip` (used by the updater), `.zip.blockmap`, `BronchoRoute-<v>-arm64.dmg`, `latest-mac.yml` |
+| macOS arm64 | `BronchoRoute-<v>-arm64.zip` (used by the updater), `.zip.blockmap`, `latest-mac.yml` |
 
 The macOS job signs with Developer ID and hardened runtime, notarizes and staples
 the app and DMG (`npm run sign`), then zips the signed app with
@@ -117,8 +117,9 @@ The job imports the certificate into a temporary keychain, creates the
 `br-notary-ci` notarytool profile, and deletes the keychain at the end.
 
 `npm run pack` still builds the unpacked `dir` target with `--publish never`.
-Release artifacts are arm64 `dmg` and `zip` (plus `dir` for smoke tests), named
-without spaces, and must stay under 2 GiB.
+Release artifacts are arm64 `zip` (plus `dir` for smoke tests), named
+without spaces, and must stay under 2 GiB. The DMG is built only as the
+notarization container and is not uploaded to the release.
 
 ## Signing and notarisation
 

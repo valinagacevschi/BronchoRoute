@@ -249,14 +249,15 @@ jobs:
           node -e "require('./updater').assertReleaseArtifactsUnderLimit('dist')"
           node -e "require('./updater').assertReleaseArtifactsUnderLimit('dist/mac-arm64')"
 
+      # The DMG is only built so notarization has a single container to submit.
+      # The updater installs from the zip, so the DMG is not uploaded.
       - name: Upload to release
         working-directory: desktop
         run: |
           set -euo pipefail
           test -f dist/latest-mac.yml
           gh release upload "$TAG" \
-            dist/*-arm64.zip dist/*-arm64.zip.blockmap dist/latest-mac.yml \
-            dist/mac-arm64/*-arm64.dmg --clobber
+            dist/*-arm64.zip dist/*-arm64.zip.blockmap dist/latest-mac.yml --clobber
 
       - name: Delete temporary keychain
         if: always()
