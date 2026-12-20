@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from app.caseref import CaseRef
-from app.report_snapshots import appendix, overview
+from app.report_snapshots import appendix, earlier_route_warning, overview
 from app.cases import (
     ReviewBlocked,
     UnknownCase,
@@ -210,6 +210,7 @@ def render_case_report(case_id: str, case: dict | None = None, *, maps: dict | N
     <tr><th>Airway</th><td>{_esc(route["airway"] or "—")}</td></tr>
   </table>
   {"<p>" + _esc(route["reason"] or "RouteTarget is stale.") + "</p>" if route["stale"] else ""}
+  {earlier_route_warning(ref, route)}
 
   <h2>Open review flags</h2>
   <ul>{review_items}</ul>
@@ -220,7 +221,7 @@ def render_case_report(case_id: str, case: dict | None = None, *, maps: dict | N
   <p class="foot">Simulated · CT-derived · research use. Not a medical device.
   Not for diagnosis or treatment decisions.</p>
   {overview(ref, maps) if maps is not None else ""}
-  {appendix(ref)}
+  {appendix(ref, route)}
 </body>
 </html>
 """

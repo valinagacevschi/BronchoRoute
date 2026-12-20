@@ -1,4 +1,4 @@
-# Changes: usage-trace routes live in trace_routes.py; planning events use traces.traced.
+# Changes: payload auto-pick traces route_target_set; richer node and route trace fields.
 # Changes: `/` redirects to the desktop start URL unless viewer-only, so web matches Electron.
 # Changes: usage trace endpoints and hooks for scan, delete, reprocess and snapshots.
 # Changes: read-only axial nodule contour artifact route for the CT panes (#73).
@@ -72,6 +72,7 @@ from app.cases import (
     clear_lesion,
     clear_node_mark,
     confirm_candidate,
+    load_case_record,
     confirm_existing_series,
     list_cases,
     load_versions,
@@ -951,10 +952,14 @@ def api_review_signoff(case_id: str, body: ReviewSignoffBody):
 @app.get("/api/cases/{case_id}/payload")
 def api_payload(case_id: str, allow_review: bool = Query(False)):
     # RouteTarget is automatic: keep the best-ranked target filled in.
+    before = _stored_route_target(case_id)
     try:
         ensure_route_target(case_id)
     except (WorkflowBlocked, UnknownCase, FileNotFoundError, ValueError):
         pass
+    after = _stored_route_target(case_id)
+    if after is not None and after != before:
+        _trace_route_target(case_id, after)
     try:
         return case_payload(case_id, allow_review=allow_review)
     except ReviewBlocked as exc:
@@ -1113,6 +1118,8 @@ async def api_add_node(case_id: str, request: Request):
             "id": mark.get("id") if isinstance(mark, dict) else None,
             "ras": parsed.ras_mm,
             "label": parsed.label,
+            "diameter_mm": mark.get("diameter_mm") if isinstance(mark, dict) else None,
+            "source": "manual",
         }, case_id)
         return result
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
@@ -1265,11 +1272,24 @@ def api_confirm_candidate(case_id: str, index: int):
         raise _http_for_case(exc) from exc
 
 
+def _stored_route_target(case_id: str) -> dict | None:
+    """The RouteTarget saved on the Case; None when absent or unreadable."""
+    try:
+        target = load_case_record(CaseRef.parse(case_id)).get("route_target")
+    except Exception:
+        return None
+    return target if isinstance(target, dict) else None
+
+
 def _trace_route_target(case_id: str, result) -> None:
     target = result.get("route_target", result) if isinstance(result, dict) else None
     if isinstance(target, dict):
         traces.planning("route_target_set", {
             "ras": target.get("poi_ras_mm"), "gap_mm": target.get("target_gap_mm"),
+            "route_length_mm": target.get("route_length_mm"),
+            "generation": target.get("generation"),
+            "poi_kind": target.get("poi_kind"),
+            "target_inside_airway": target.get("target_inside_airway"),
         }, case_id)
 
 

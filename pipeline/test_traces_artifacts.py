@@ -223,7 +223,9 @@ def test_snapshot_is_saved_as_a_jpeg_file_and_referenced_by_relative_path(client
     assert image.read_bytes()[:3] == b"\xff\xd8\xff"
     assert image.stat().st_size == data["size_bytes"]
     assert _sha(image) == data["sha256"]
-    assert data["snapshot_id"] == number
+    assert data["index"] == 1 and data["file"] == "snapshots/0001.jpg"
+    assert data["length"] == 80.0 and "snapshot_id" not in data
+    assert number >= 1
     assert "base64" not in json.dumps(added[0])
 
 
@@ -238,6 +240,30 @@ def test_removed_snapshot_keeps_its_image_and_records_the_removal(client, harnes
     removed = next(e for e in events if e["event"] == "snapshot_removed")["data"]
     assert removed["file"] == added["file"]
     assert (harness["root"] / "traces" / "work" / work / removed["file"]).is_file()
+
+
+def test_snapshot_indexes_are_session_local_and_sequential(client, harness):
+    _set_clinician(client)
+    first = _start_work(client)
+    ids = [client.post("/api/cases/local-001/snapshots", json=_capture()).json()["id"] for _ in range(2)]
+    added = [e["data"] for e in _events(harness["root"]) if e["event"] == "snapshot_added"]
+    assert [a["index"] for a in added] == [1, 2]
+    assert [a["file"] for a in added] == ["snapshots/0001.jpg", "snapshots/0002.jpg"]
+
+    client.post("/api/traces/work-session/end", json={"reason": "switch"})
+    second = client.post(
+        "/api/traces/work-session", json={"case_id": "local-001", "reason": "reopen"}
+    ).json()["work_session_id"]
+    assert second != first
+    client.post("/api/cases/local-001/snapshots", json=_capture())
+    newest = [e["data"] for e in _events(harness["root"]) if e["event"] == "snapshot_added"][-1]
+    assert newest["index"] == 1, "sqlite ids from earlier sessions must not leak"
+
+    # Removing a snapshot captured in an earlier session gets a fresh index and its image.
+    assert client.delete(f"/api/cases/local-001/snapshots/{ids[0]}").status_code in {200, 204}
+    removed = [e["data"] for e in _events(harness["root"]) if e["event"] == "snapshot_removed"][-1]
+    assert removed == {"index": 2, "file": "snapshots/0002.jpg"}
+    assert (harness["root"] / "traces" / "work" / second / removed["file"]).is_file()
 
 
 def test_snapshots_write_nothing_without_a_work_session_or_with_recording_off(client, harness):
