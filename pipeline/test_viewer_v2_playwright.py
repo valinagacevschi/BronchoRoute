@@ -153,7 +153,7 @@ def test_viewer_v2_order_radiologist_orifices(server, tmp_path):
         si_err = abs(si["coronal"] - si["sagittal"]) / si_max
         assert si_err <= 0.02, f"S-I scale mismatch coronal={si['coronal']} sagittal={si['sagittal']} err={si_err:.3%}"
 
-        # Viewer mode: the Lymph nodes actions are present but disabled.
+        # Viewer mode: the Additional nodules actions are present but disabled.
         viewer_actions = page.evaluate(
             """() => {
               const mark = document.getElementById('ct-mark-lesion');

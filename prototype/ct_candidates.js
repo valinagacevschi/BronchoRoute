@@ -200,7 +200,7 @@ window.CtCandidates = (function () {
       const active = typeof activeLesionOf === "function" ? activeLesionOf() : null;
       items.forEach((item, index) => {
         const match = confirmedFor(item, confirmed);
-        const selected = !!match && (active ? sameLesion(match, active) : true);
+        const selected = !!match && (typeof activeLesionOf !== "function" || (!!active && sameLesion(match, active)));
         const row = document.createElement("div");
         row.className = "ct-candidate-row";
         const btn = document.createElement("button");

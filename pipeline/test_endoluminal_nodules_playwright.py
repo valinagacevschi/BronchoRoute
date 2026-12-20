@@ -639,3 +639,223 @@ def test_save_image_keeps_split_panes_together(server):
             assert is_blue_black(outside_near), outside_near
         finally:
             browser.close()
+
+
+def test_fluorescent_centreline_follows_bend_and_respects_wall(server):
+    """The inside guide turns with the flight path and cannot show through a wall."""
+    import base64
+    from io import BytesIO
+    from PIL import Image
+
+    sync_playwright = _playwright_or_skip()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 800, "height": 600})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        points = [(max(0, i - 10), 0, -2 * i) for i in range(21)]
+        graph = {"pos": [v for p in points for v in p], "radius": [6] * len(points),
+                 "edges": [v for i in range(20) for v in (i, i + 1)], "start": 0}
+        page.route("**/graph.json", lambda r: r.fulfill(json=graph))
+
+        def green():
+            url = page.evaluate("() => window.__endoDebug.captureFrame(800, 600)")
+            rgb = np.asarray(Image.open(BytesIO(base64.b64decode(url.split(",")[1]))))
+            return (rgb[:, :, 1] > 210) & (rgb[:, :, 2] < 110) & (rgb[:, :, 0] < 220)
+
+        try:
+            page.goto(f"{server}/endoluminal.html?case=/case-web/local-001")
+            page.wait_for_function("() => window.__endoDebug?.viewMode() === 'split'")
+            split = green()
+            assert split[:, :400].sum() > 100 and not split[:, 400:].any()
+            page.keyboard.press("v")
+            page.wait_for_function("() => window.__endoDebug.viewMode() === 'inside'")
+            inside = green()
+            assert inside[297:304, 397:404].any()
+            y, x = np.where(inside)
+            assert max(np.ptp(x), np.ptp(y)) > 40
+            # Insert an opaque synthetic airway wall before the turn.
+            page.evaluate("""() => {
+                const { THREE, meshes } = window.__endoDebug;
+                meshes.airways.geometry = new THREE.PlaneGeometry(80,80);
+                meshes.airways.position.z = -8;
+            }""")
+            blocked = green()
+            assert blocked[297:304, 397:404].any()
+            assert blocked.sum() < inside.sum() / 3
+            page.keyboard.press("v")
+            page.wait_for_function("() => window.__endoDebug.viewMode() === 'outside'")
+            assert not green().any()
+            # Offline export at the endpoint must leave the gap to the target empty.
+            page.evaluate("() => window.__endoDebug.meshes.airways.position.z = 5")
+            url = _flight_frame(page, 1)
+            rgb = np.asarray(Image.open(BytesIO(base64.b64decode(url.split(",")[1]))))
+            left = rgb[:, :rgb.shape[1] // 2]
+            assert not ((left[:, :, 1] > 210) & (left[:, :, 2] < 110) & (left[:, :, 0] < 220)).any()
+            assert not errors, errors
+        finally:
+            browser.close()
+
+
+def _flight_frame(page, fraction, width=1280, height=720):
+    return page.evaluate("""async ([fraction,width,height]) => {
+      const request = (type, reply, fields={}) => new Promise(resolve => {
+        function receive(e) {
+          if (e.data.type !== reply || e.data.id !== 555) return;
+          window.removeEventListener('message', receive);
+          resolve(e.data);
+        }
+        window.addEventListener('message', receive);
+        window.postMessage({type, id:555, ...fields}, location.origin);
+      });
+      const info = await request('endo3d-route-info', 'endo3d-route-result');
+      const result = await request('endo3d-render-at','endo3d-render-result',
+          {s:info.length*fraction, width, height, revision:info.revision});
+      return result.dataUrl;
+    }""", [fraction, width, height])
+
+
+def test_flythrough_always_exports_both_views(server):
+    import base64
+    from io import BytesIO
+    from PIL import Image
+
+    sync_playwright = _playwright_or_skip()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 900, "height": 740})
+        # Give the outside camera a tree-sized field rather than a 1 mm triangle.
+        vertices = np.asarray([[-32, -32, 8], [32, -32, 8], [0, 32, 8]], np.float32)
+        page.route("**/airways.bin", lambda r: r.fulfill(
+            body=vertices.tobytes() + np.array([0, 1, 2], np.uint32).tobytes(),
+            content_type="application/octet-stream"))
+        points = [(i / 2, 0, -2 * i) for i in range(21)]
+        graph = {"pos": [v for p in points for v in p], "radius": [5] * len(points),
+                 "edges": [v for i in range(20) for v in (i, i + 1)], "start": 0}
+        page.route("**/graph.json", lambda r: r.fulfill(json=graph))
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+        try:
+            page.goto(f"{server}/endoluminal.html?mode=a1&case=/case-web/local-001")
+            page.wait_for_function("() => window.__endoDebug?.viewMode() === 'split'")
+            for mode in ("split", "inside", "outside"):
+                page.wait_for_function("m => window.__endoDebug.viewMode() === m", arg=mode)
+                positions = []
+                for fraction in (0, 0.5, 1):
+                    w, h = (1920, 1080) if fraction == 1 else (1280, 720)
+                    url = _flight_frame(page, fraction, w, h)
+                    assert url and not errors, errors
+                    img = Image.open(BytesIO(base64.b64decode(url.split(",")[1])))
+                    assert img.size == (w, h)
+                    left, right = _corners(url)
+                    assert left[0] > left[2] and right[2] > right[0], (left, right)
+                    assert page.evaluate("() => window.__endoDebug.viewMode()") == mode
+                    assert page.evaluate("() => window.__endoDebug.progress()") == 0
+                    assert page.evaluate("() => window.__endoDebug.insideCam.children.length") == 1
+                    tree = np.asarray(img)[:, w // 2:]
+                    ys, xs = np.where((tree[:, :, 1] > 210) & (tree[:, :, 2] < 110)
+                                      & (tree[:, :, 0] < 220))
+                    assert len(xs) > 25
+                    positions.append(xs.mean() / w)
+                assert positions[0] < positions[1] < positions[2]
+                page.keyboard.press("v")
+        finally:
+            browser.close()
+
+
+def test_wall_shading_changes_colour_only(server):
+    """Switching wall appearance keeps the original buffers, pose and route."""
+    sync_playwright = _playwright_or_skip()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 800, "height": 600})
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+        try:
+            page.goto(f"{server}/endoluminal.html?case=/case-web/local-001")
+            page.wait_for_function("() => window.__endoDebug?.viewMode() === 'split'")
+            page.keyboard.press("v")
+            page.evaluate("""() => {
+              const d = window.__endoDebug;
+              const wall = new d.THREE.CylinderGeometry(5,5,50,48,1,true);
+              wall.rotateX(Math.PI/2); wall.translate(0,0,-20);
+              d.meshes.airways.geometry = wall;
+              window.originalBuffers = [wall.attributes.position, wall.index];
+            }""")
+            route = page.evaluate("() => window.__endoDebug.trail()")
+            control = page.locator("#wall")
+            assert control.inner_text() == "Simulated mucosa"
+            capture = "() => window.__endoDebug.captureFrame(800,600)"
+            simulated = page.evaluate(capture)
+            control.click()
+            assert control.inner_text() == "Plain CT surface"
+            plain = page.evaluate(capture)
+            assert _corners(plain) != _corners(simulated)
+            control.click()
+            assert page.evaluate(capture) == simulated
+            assert page.evaluate("""() => {
+              const d = window.__endoDebug, geometry = d.meshes.airways.geometry;
+              return geometry.attributes.position === window.originalBuffers[0]
+                  && geometry.index === window.originalBuffers[1] && d.progress() === 0;
+            }""")
+            assert page.evaluate("() => window.__endoDebug.trail()") == route
+            page.keyboard.press("v")
+            assert control.is_hidden()
+            assert not errors, errors
+        finally:
+            browser.close()
+
+
+def test_report_maps_and_ordered_snapshots(server, tmp_path):
+    sync_playwright = _playwright_or_skip()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport=VIEWPORT)
+        page.set_default_timeout(12000)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        try:
+            page.goto(f"{server}/renderer.template.html?case=local-001&allow_review=1"
+                      "&debug=1&variant=endoluminal")
+            page.wait_for_function("() => window.__p2_debug && !document.querySelector('#snapshot-btn').hidden")
+            frame = next(f for f in page.frames if "endoluminal.html" in f.url)
+            frame.wait_for_function("() => window.__endoDebug?.routeLength() > 0")
+            page.locator("#snapshot-btn").click()
+            page.wait_for_function("() => document.querySelectorAll('#snapshot-list img').length === 1")
+            page.keyboard.down("ArrowUp")
+            try:
+                frame.wait_for_function("() => window.__endoDebug.progress() > 1")
+            finally:
+                page.keyboard.up("ArrowUp")
+            page.keyboard.press("s")
+            page.wait_for_function("() => document.querySelectorAll('#snapshot-list img').length === 2")
+            page.keyboard.press("v")
+            frame.wait_for_function("() => window.__endoDebug.viewMode() === 'inside'")
+            page.locator("#snapshot-btn").click()
+            page.wait_for_function("() => document.querySelectorAll('#snapshot-list img').length === 3")
+            page.locator("#snapshot-btn").click()
+            page.wait_for_function("() => document.querySelectorAll('#snapshot-list img').length === 4")
+            page.locator("#snapshot-list button").last.click()
+            page.wait_for_function("() => document.querySelectorAll('#snapshot-list img').length === 3")
+            page.reload()
+            page.wait_for_function("() => document.querySelectorAll('#snapshot-list img').length === 3")
+            before = page.evaluate("() => window.__p2_debug.cam()")
+            with page.context.expect_page(timeout=12000) as opened:
+                page.locator("#report-btn").click()
+            report = opened.value
+            report.wait_for_load_state()
+            assert report.locator(".overview img").count() == 2, report.locator("body").inner_text()[:200]
+            assert report.locator(".snapshots:not(.overview) img").count() == 3
+            assert report.evaluate("() => Array.from(document.images).every(img => img.naturalWidth > 0)")
+            captions = report.locator(".snapshots:not(.overview) figcaption").all_inner_texts()
+            assert "Inside and outside" in captions[0] and "0.0 of" in captions[0]
+            assert "Inside and outside" in captions[1] and "0.0 of" not in captions[1]
+            assert "Inside and outside" not in captions[2]
+            assert page.evaluate("() => window.__p2_debug.cam()") == before
+            pdf = report.pdf(path=str(tmp_path / "ordered.pdf"), format="A4", print_background=True)
+            assert pdf.startswith(b"%PDF")
+            assert not errors, errors
+        finally:
+            browser.close()

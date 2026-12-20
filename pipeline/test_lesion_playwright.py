@@ -219,7 +219,7 @@ def test_lesion_place_diameter_and_views(server):
         )
         assert "Could not load" not in page.locator("body").inner_text()
         toolbar = page.locator("#g-node-marks").inner_text()
-        assert "lymph nodes" in toolbar.lower()
+        assert "additional nodules" in toolbar.lower()
         assert "confirm the Lesion" not in toolbar
         assert "Mark and confirm" not in toolbar
         airway = page.locator('[data-overlay-key="airway"]')
@@ -255,7 +255,7 @@ def test_lesion_place_diameter_and_views(server):
         page.keyboard.press("Escape")
         assert page.evaluate("() => window.__p3_debug.ct().getProvisional()") is None
 
-        # The + now marks a lymph node. This test covers the Lesion path the
+        # The + now marks an additional nodule. This test covers the Lesion path the
         # merge keeps for detected nodules, so start that marking mode directly.
         page.locator("#ct-mark-lesion").click()
         assert page.locator("#ct-mark-lesion").is_disabled()
@@ -773,7 +773,7 @@ def test_axial_contour_replaces_dashed_circle_for_mask_candidate(server):
 
 
 def test_merged_target_list_marks_and_selects_a_node(server):
-    """One Lymph nodes list: + marks a red node and selection re-plans to it."""
+    """One Additional nodules list: + marks a red node and selection re-plans to it."""
     sync_playwright = _playwright_or_skip()
     _api_call(server, "POST", "/api/cases/local-001/reset")
     _api_call(server, "DELETE", "/api/cases/local-001/candidates")
@@ -795,7 +795,7 @@ def test_merged_target_list_marks_and_selects_a_node(server):
             timeout=120_000,
         )
         group = page.locator("#g-node-marks")
-        assert "lymph nodes" in group.inner_text().lower()
+        assert "additional nodules" in group.inner_text().lower()
         assert page.locator("#node-mark-hint").is_visible()
         assert page.evaluate("() => window.__p2_debug.targets()") == []
 
@@ -848,6 +848,7 @@ def test_merged_target_list_marks_and_selects_a_node(server):
         assert targets[0]["active"] is True, targets
         assert page.locator("#route-target-panel").is_visible()
         assert page.locator(".node-mark-check").count() == 1
+        assert page.locator("#route-target-name").text_content() == "Additional nodule 1"
 
         page.evaluate("() => window.__p2_debug.setVariant(0)")
         page.wait_for_function(
@@ -855,7 +856,7 @@ def test_merged_target_list_marks_and_selects_a_node(server):
             timeout=30_000,
         )
         marks = page.evaluate("() => window.__p2_debug.nodeMarks()")
-        assert marks[0]["label"].startswith("Lymph node"), marks
+        assert marks[0]["label"].startswith("Additional nodule"), marks
         assert marks[0]["radiusPx"] > 2, marks
         assert not errors, errors
         browser.close()
@@ -915,4 +916,42 @@ def test_node_row_delete_is_inline_blue_and_silent(server):
         )
         assert page.locator("#node-mark-status").inner_text() == ""
         assert not errors, errors
+        browser.close()
+
+def test_switch_additional_nodule_route_target(server):
+    """Switch between two manually placed targets and reopen the saved route."""
+    sync_playwright = _playwright_or_skip()
+    base = "/api/cases/local-001"
+    _api_call(server, "POST", base + "/reset")
+    _api_call(server, "PUT", base + "/candidates", {
+        "candidates": [{"ras_mm": [28, 20, 28], "diameter_mm": 7, "score": 0.9, "id": 7}],
+    })
+    _api_call(server, "POST", base + "/candidates/0/confirm")
+    points = [[30, 20, 40], [32, 20, 16]]
+    for ras in points:
+        _api_call(server, "PUT", base + "/nodes", {"ras_mm": ras, "diameter_mm": 8})
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        _open(page, server)
+        for number in (1, 2, 1):
+            label = f"Additional nodule {number}"
+            page.locator(".target-select").filter(has_text=label).click()
+            page.wait_for_function(
+                "id => window.AIRWAY.route_target?.poi_kind === 'node:' + id",
+                arg=number, timeout=15000,
+            )
+            assert page.locator("#route-target-name").text_content() == label
+            assert page.locator(".ct-candidate-confirmed").count() == 0
+            assert page.locator(".node-mark-row.active .node-mark-name").all_text_contents() == [label]
+            target = page.evaluate("() => window.AIRWAY.route_target")
+            assert target["poi_ras_mm"] == points[number - 1]
+            assert page.locator("#route-target-gap").text_content() == f"{target['target_gap_mm']:.2f} mm"
+        page.reload()
+        page.locator(".node-mark-row.active").wait_for()
+        assert page.locator("#route-target-name").text_content() == "Additional nodule 1"
+        page.locator(".ct-candidate-confirm").first.click()
+        page.wait_for_function("() => window.AIRWAY.route_target?.poi_kind === 'lesion'", timeout=15000)
+        assert page.locator(".node-mark-row.active").count() == 0
+        assert page.locator(".ct-candidate-confirmed").count() == 1
         browser.close()

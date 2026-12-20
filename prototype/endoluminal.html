@@ -19,6 +19,10 @@
     #final div { font-size:13px; color:var(--muted); }
     #final b { display:block; font-size:34px; color:var(--route); }
     #final .gap b { color:var(--nodule); }
+    #wall { position:fixed; top:14px; left:16px; padding:6px 10px; border-radius:6px;
+      border:1px solid #ffffff40; background:#101319bd; color:#fff; cursor:pointer;
+      font:12px system-ui; }
+    #wall:hover { background:#252b33; }
     #legend { display:none !important; }
     #legend i { display:inline-block; width:9px; height:9px; border-radius:50%; margin:0 5px 0 12px; }
     #legend i:first-child { margin-left:0; }
@@ -40,6 +44,7 @@
     <div><b id="f-branch"></b>branch points</div>
     <div class="gap"><b id="f-gap"></b><span id="l-gap">short of the target</span></div>
   </div>
+  <button id="wall" hidden title="Switch between simulated shading and the plain CT surface"></button>
   <div id="legend"></div>
   <canvas id="clocks" width="260" height="170"></canvas>
   <div id="mini"></div>
@@ -186,7 +191,86 @@
     };
     const airways = meshes.airways;
     const outsideAirMat = airways.material;
-    const insideAirMat = new THREE.MeshStandardMaterial({ color: 0xb06644, roughness: 0.92, metalness: 0.0, side: THREE.DoubleSide });
+    const plainAirMat = new THREE.MeshStandardMaterial({ color: 0xb06644, roughness: 0.92, metalness: 0.0, side: THREE.DoubleSide });
+    // The CT mesh is shared with the plain view. Only fragment colour changes.
+    // Sample fixed, seamless noise in mesh coordinates (mm) so the texture
+    // stays attached to the wall during roll, navigation and offline rendering.
+    function makeWallMaterial() {
+      const size = 64;
+      const pixels = new Uint8Array(size ** 3);
+      let seed = 417;
+      for (let i = 0; i < pixels.length; i++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        pixels[i] = seed >>> 24;
+      }
+      const grain = new THREE.Data3DTexture(pixels, size, size, size);
+      grain.format = THREE.RedFormat;
+      grain.wrapS = grain.wrapT = grain.wrapR = THREE.RepeatWrapping;
+      grain.magFilter = THREE.LinearFilter;
+      grain.minFilter = THREE.LinearMipmapLinearFilter;
+      grain.generateMipmaps = true;
+      grain.needsUpdate = true;
+      return new THREE.ShaderMaterial({
+        side: THREE.DoubleSide,
+        uniforms: { grain: { value: grain }, exposureRadius: { value: 5 } },
+        vertexShader: `
+          varying vec3 wallMm, viewPoint, wallNormal;
+          void main() {
+            wallMm = position;
+            wallNormal = normalMatrix * normal;
+            vec4 eye = modelViewMatrix * vec4(position, 1.0);
+            viewPoint = eye.xyz;
+            gl_Position = projectionMatrix * eye;
+          }`,
+        fragmentShader: `
+          uniform highp sampler3D grain;
+          uniform float exposureRadius;
+          varying vec3 wallMm, viewPoint, wallNormal;
+          float noiseAt(float spacing) {
+            vec3 p = wallMm / (64.0 * spacing);
+            vec3 t = fract(p * 64.0 - 0.5);
+            p += (t*t*(3.0 - 2.0*t) - t) / 64.0;
+            return texture(grain, p).r - 0.5;
+          }
+          void main() {
+            vec3 eye = normalize(-viewPoint);
+            vec3 n = normalize(wallNormal);
+            if (dot(n,eye) < 0.0) n = -n;
+            float broad = noiseAt(2.4);
+            float soft = noiseAt(0.65);
+            float fine = noiseAt(0.16);
+            // Warm diffuse reflection with subtle, non-anatomical variation.
+            vec3 tissue = vec3(0.89,0.305,0.254)
+              + broad * vec3(0.10,0.14,0.12)
+              + (soft * 0.065 + fine * 0.043);
+            float range = length(viewPoint) / exposureRadius;
+            float falloff = 1.0 / (1.0 + 0.135 * range * range);
+            float incidence = clamp(dot(n,eye),0.0,1.0);
+            float wrap = 0.18 + 0.82 * pow(incidence, 0.64);
+            vec3 radiance = tissue * (1.77 * falloff * wrap);
+            // Soft wet sheen from an off-axis scope lamp. No displacement.
+            vec3 halfDir = normalize(eye + vec3(-0.12,0.16,0.0));
+            float h = clamp(dot(n,halfDir),0.0,1.0);
+            float sheen = pow(h, 8.0) * 0.24 + pow(h, 48.0) * (0.87 + fine * 0.75);
+            sheen += pow(h, 165.0) * (0.95 + soft);
+            radiance += vec3(1.0,0.94,0.89) * sheen * falloff;
+            radiance += vec3(0.006,0.002,0.0015);
+            gl_FragColor = vec4(radiance / (1.0 + radiance * 0.48), 1.0);
+            #include <colorspace_fragment>
+          }`,
+      });
+    }
+    const simulatedWall = renderer.capabilities.isWebGL2 ? makeWallMaterial() : null;
+    let simulateWall = !!simulatedWall;
+    function refreshWallControl() {
+      $('wall').hidden = !simulatedWall || viewMode === 'outside';
+      $('wall').textContent = simulateWall ? 'Simulated mucosa' : 'Plain CT surface';
+      $('wall').setAttribute('aria-pressed', String(simulateWall));
+    }
+    $('wall').addEventListener('click', () => {
+      simulateWall = !simulateWall;
+      refreshWallControl();
+    });
     const revealAirMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, side: THREE.DoubleSide,
       transparent: true, opacity: 0.3, depthWrite: false });
     $('legend').innerHTML = renderLayers.filter(L => LABELS[L.name])
@@ -235,6 +319,7 @@
     }
 
     // ---------- route state ----------
+    let routeRevision = 0;
     let route = null; // { curve, length, s[], radius[], branches[], frames, gap, end, target }
     let sceneTarget = null; // nodule mesh the route was planned to
     let lesionScene = null; // confirmed Lesion (or routed node) in scene coords
@@ -271,9 +356,9 @@
     let split = false; // inside and outside side by side
     let splitNeedsFit = false; // fit the outside half when it appears or navigation starts
     let viewMode = "outside"; // inside | outside | split
-    const routeGroup = new THREE.Group(), ringGroup = new THREE.Group(), miniRoute = new THREE.Group();
+    const routeGroup = new THREE.Group(), miniRoute = new THREE.Group();
     const nodeGroup = new THREE.Group();
-    world.add(routeGroup, ringGroup, nodeGroup); mini.add(miniRoute);
+    world.add(routeGroup, nodeGroup); mini.add(miniRoute);
     function setNodeMarks(nodes) {
       clearGroup(nodeGroup);
       const centre = sceneInfo.center_mm || [0, 0, 0];
@@ -325,13 +410,83 @@
         end: new THREE.Vector3(r.end[0], r.end[1], r.end[2]),
         target: new THREE.Vector3(r.target.x, r.target.y, r.target.z) };
     }
-    const lookup = (arr, sv) => { // value of arr at arc length sv
+    const lookup = (arr, sv, interpolate = false) => { // value of arr at arc length sv
       const S = route.s; let lo = 0, hi = S.length - 1;
       while (hi - lo > 1) { const m = (lo + hi) >> 1; if (S[m] <= sv) lo = m; else hi = m; }
+      if (interpolate && S[hi] > S[lo]) {
+        return THREE.MathUtils.lerp(arr[lo], arr[hi], (sv - S[lo]) / (S[hi] - S[lo]));
+      }
       return arr[lo];
     };
+    // Sample the same flight curve in front of the camera only. Projected
+    // samples retain their depth, so opaque airway walls occlude the guide.
+    // A constant screen width avoids looking down the bore of another tube.
+    const guidePositions = new THREE.BufferAttribute(new Float32Array(4096 * 3), 3);
+    guidePositions.setUsage(THREE.DynamicDrawUsage);
+    const guideGeometry = new THREE.BufferGeometry();
+    guideGeometry.setAttribute('position', guidePositions);
+    guideGeometry.setDrawRange(0, 0);
+    const guide = new THREE.Points(guideGeometry, new THREE.ShaderMaterial({
+      transparent: true, depthTest: true, depthWrite: false,
+      uniforms: { diameter: { value: 12 * renderer.getPixelRatio() } },
+      vertexShader: `
+        uniform float diameter;
+        void main() {
+          gl_Position = vec4(position, 1.0);
+          gl_PointSize = diameter;
+        }`,
+      fragmentShader: `
+        void main() {
+          float r = length(gl_PointCoord - 0.5) * 2.0;
+          float core = 1.0 - smoothstep(0.20, 0.38, r);
+          float glow = 0.19 * (1.0 - smoothstep(0.22, 1.0, r));
+          vec3 lime = mix(vec3(0.28, 1.0, 0.02), vec3(0.76, 1.0, 0.21), core);
+          gl_FragColor = vec4(lime, max(core, glow));
+        }`,
+    }));
+    guide.frustumCulled = false;
+    guide.visible = false;
+    world.add(guide);
+    const guidePoint = new THREE.Vector3(), previousPoint = new THREE.Vector3();
+    function updateGuide(height = innerHeight, pixelRatio = renderer.getPixelRatio()) {
+      guide.material.uniforms.diameter.value = 12 * pixelRatio;
+      guideGeometry.setDrawRange(0, 0);
+      if (!route || progress >= route.length) return;
+      insideCam.updateMatrixWorld(true);
+      const width = insideCam.aspect * height;
+      const ahead = Math.min(40, route.length - progress);
+      let count = 0;
+      // Resample in pixels for a continuous line at bends. When viewed
+      // exactly end-on the route projects to a single bright point.
+      for (let i = 1; i <= Math.ceil(ahead * 4); i++) {
+        const s = Math.min(route.length, progress + i * 0.25);
+        route.curve.getPointAt(s / route.length, guidePoint);
+        guidePoint.applyMatrix4(insideCam.matrixWorldInverse);
+        if (guidePoint.z >= -insideCam.near) break;
+        guidePoint.applyMatrix4(insideCam.projectionMatrix);
+        const { x, y, z } = guidePoint;
+        if (count === 0) {
+          guidePositions.setXYZ(count++, x, y, z);
+        } else {
+          const dx = x - previousPoint.x, dy = y - previousPoint.y;
+          const pixels = Math.hypot(dx * width, dy * height) / 2;
+          if (pixels < 1) continue;
+          const steps = Math.ceil(pixels / 1.4);
+          for (let j = 1; j <= steps && count < guidePositions.count; j++) {
+            const t = j / steps;
+            guidePositions.setXYZ(count++, previousPoint.x + dx * t, previousPoint.y + dy * t,
+              previousPoint.z + (z - previousPoint.z) * t);
+          }
+        }
+        previousPoint.copy(guidePoint);
+        if (count >= guidePositions.count || Math.abs(x) > 1.05 || Math.abs(y) > 1.05) break;
+      }
+      guideGeometry.setDrawRange(0, count);
+      guidePositions.needsUpdate = true;
+    }
+
     function drawRoute() {
-      clearGroup(routeGroup); clearGroup(ringGroup); clearGroup(miniRoute);
+      clearGroup(routeGroup); clearGroup(miniRoute);
       const { curve, length, segments } = route;
       // glowing tube as wide as the airway, plus a thin bright core line
       const tube = new THREE.TubeGeometry(curve, segments, 1, 16, false);
@@ -358,23 +513,39 @@
       const gapLine = new THREE.Line(gapGeo, new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: 1, gapSize: 1 }));
       gapLine.computeLineDistances();
       routeGroup.add(gapLine);
-      // rings for the inside view, every 6 mm, sized to the airway
-      for (let sv = 3; sv < length; sv += 6) {
-        const r = lookup(route.radius, sv) * 0.8;
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(r, Math.max(0.03, r * 0.022), 8, 48),
-          new THREE.MeshBasicMaterial({ color: ROUTE, transparent: true, opacity: 0.85 }));
-        ring.position.copy(curve.getPointAt(sv / length));
-        ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), curve.getTangentAt(sv / length));
-        ringGroup.add(ring);
-      }
       miniRoute.add(new THREE.Mesh(new THREE.TubeGeometry(curve, segments, 2.2, 6, false),
         new THREE.MeshBasicMaterial({ color: ROUTE })));
     }
+    let targetKey = null;
+    let targetLabel = "";
+    let resumeMode = null;
     function setTarget(targets, label, moveCamera = true) {
       const r = buildRoute(targets);
-      if (!r) { $('status').textContent = 'target is at the start of the airway tree, pick another'; return; }
-      route = r; progress = 0;
+      // A change of destination invalidates the old flight, including its
+      // cached export frames, camera aim and any ongoing end-of-route reveal.
+      routeRevision++;
+      keys.ArrowUp = keys.ArrowDown = false;
+      lookInit = navZoomed = revealDismissed = false;
+      followP = null;
+      lastProgress = progress = 0;
+      const mode = resumeMode || (reveal ? revealReturn : viewMode);
+      route = r;
+      targetLabel = label;
+      if (!r) {
+        resumeMode = mode;
+        clearGroup(routeGroup);
+        clearGroup(miniRoute);
+        guideGeometry.setDrawRange(0, 0);
+        setViewMode('outside');
+        if (parent !== window) parent.postMessage({type: 'endo3d-unavailable'}, location.origin);
+        $('hud').style.display = 'block';
+        $('final').style.display = $('gaplabel').style.display = 'none';
+        return;
+      }
       drawRoute();
+      if (resumeMode || reveal) setViewMode(mode);
+      resumeMode = null;
+      splitNeedsFit = split;
       $('status').textContent = `route to ${label} computed on the model's airway tree · ${r.ms.toFixed(0)} ms`;
       if (!inside && moveCamera) { // put the camera in front of the start of the route
         const p0 = route.curve.getPointAt(0);
@@ -407,20 +578,27 @@
       camera.updateProjectionMatrix();
       controls.update();
     }
-    function applyViewState(mode) {
+    function applyViewState(mode, height, pixelRatio) {
       const isInside = mode === 'inside';
       if (routeGroup.children[0]) routeGroup.children[0].visible = true;
       marker.visible = !isInside;
       // The destination node is an outside-view marker. Inside the lumen it
       // would read as a dot through the wall before the scope arrives.
       nodeGroup.visible = !isInside;
-      airways.material = isInside ? insideAirMat : outsideAirMat;
+      airways.material = isInside ? (simulateWall ? simulatedWall : plainAirMat) : outsideAirMat;
+      if (isInside && simulateWall && route) {
+        // Interpolate exposure along the route to avoid flicker at graph nodes.
+        simulatedWall.uniforms.exposureRadius.value = THREE.MathUtils.clamp(
+          lookup(route.radius, progress, true), 1, 12);
+      }
       // Outside shows the airways and the target only; vessels and organs stay hidden.
       for (const m of Object.values(meshes)) {
         if (m === airways) continue;
         m.visible = !isInside && !!m.userData.isNodule;
       }
-      routeGroup.visible = !isInside; ringGroup.visible = isInside;
+      routeGroup.visible = !isInside;
+      guide.visible = isInside;
+      if (isInside) updateGuide(height, pixelRatio);
       world.background.set(isInside ? BG_IN : BG_OUT);
       world.fog = isInside ? new THREE.Fog(BG_IN, 8, 70) : null;
       renderer.setClearColor(isInside ? BG_IN : BG_OUT, 1);
@@ -431,6 +609,7 @@
       if (mode !== 'inside' && mode !== 'outside' && mode !== 'split') return;
       if (mode !== 'outside' && !route) mode = 'outside';
       viewMode = mode;
+      refreshWallControl();
       inside = mode === 'inside';
       split = mode === 'split';
       reveal = false;
@@ -477,6 +656,11 @@
     // ---------- input ----------
     const keys = {};
     addEventListener('keydown', e => {
+      if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (!e.repeat) parent.postMessage({ type: 'endo3d-add-snapshot' }, location.origin);
+        return;
+      }
       if (e.key >= '1' && e.key <= '4') {
         parent.postMessage({ type: 'endo3d-shortcut', key: e.key }, location.origin);
         e.preventDefault();
@@ -517,7 +701,7 @@
       const object = hit.object;
       if (object.userData.isNode) {
         const id = object.userData.nodeId;
-        setTarget([hit.point.clone()], `node ${id}`, false);
+        // The case server confirms the exact centre and route before the view changes.
         if (parent !== window) {
           parent.postMessage({
             type: 'endo3d-select-target',
@@ -537,7 +721,7 @@
         const ras = EndoRoute.sceneToRas(
           [middle.x, middle.y, middle.z], centre,
         );
-        setTarget(noduleTargets(object), id == null ? 'the nodule' : `nodule ${id}`, false);
+        if (parent === window) setTarget(noduleTargets(object), id == null ? 'the nodule' : `nodule ${id}`, false);
         if (parent !== window) {
           parent.postMessage({
             type: 'endo3d-select-target',
@@ -578,14 +762,14 @@
     function updateHud() {
       if (!route) {
         $('hud').textContent = BASE
-          ? 'no route target'
+          ? 'No endoluminal route available for ' + (targetLabel || 'this target')
           : 'click the nodule (or any vessel) to plan a route';
         return;
       }
       const atEnd = progress >= route.length - 0.5;
       const w = 2 * lookup(route.radius, progress), b = lookup(route.branches, progress);
       $('hud').style.display = atEnd ? 'none' : 'block';
-      $('hud').textContent = `route ${progress.toFixed(0)} mm
+      $('hud').textContent = `${targetLabel}\nroute ${progress.toFixed(0)} mm
 branch points ${b}
 airway ${w.toFixed(1)} mm wide`;
       $('final').style.display = atEnd ? 'flex' : 'none';
@@ -634,11 +818,6 @@ airway ${w.toFixed(1)} mm wide`;
             route.frames.normals[Math.round(u * route.segments)],
             camFwdV.copy(look).sub(p).normalize()));
           insideCam.lookAt(look);
-          // fade rings the camera is about to pass through
-          for (const ring of ringGroup.children) {
-            const d = ring.position.distanceTo(p);
-            ring.material.opacity = d < 1.5 ? 0 : Math.min(0.85, d / 6);
-          }
           if (viewMode === 'outside') {
             // Follow the route point; the first navigation step zooms in 2x.
             if (progress !== lastProgress) {
@@ -767,8 +946,8 @@ airway ${w.toFixed(1)} mm wide`;
 
     const clockCtx = document.getElementById('clocks').getContext('2d');
     const clockFwd = new THREE.Vector3(), clockUp = new THREE.Vector3();
-    function drawClocks() {
-      const g = clockCtx, cw = 260, chh = 170;
+    function drawClocks(g = clockCtx) {
+      const cw = 260, chh = 170;
       g.clearRect(0, 0, cw, chh);
       g.fillStyle = 'rgba(17, 27, 33, 0.88)';
       g.beginPath();
@@ -840,10 +1019,10 @@ airway ${w.toFixed(1)} mm wide`;
       insideCam.updateMatrixWorld(true);
     }
 
-    function composeEndoFrame(width, height) {
+    function composeEndoFrame(width, height, keepPose = false) {
       // Render exactly what the panel shows: inside, outside, or both halves.
       const vw = innerWidth, vh = innerHeight;
-      if (viewMode === 'inside' || viewMode === 'split') aimInsideCamera();
+      if (!keepPose && (viewMode === 'inside' || viewMode === 'split')) aimInsideCamera();
       renderer.setScissorTest(false);
       renderer.setViewport(0, 0, vw, vh);
       if (viewMode === 'split') {
@@ -883,6 +1062,13 @@ airway ${w.toFixed(1)} mm wide`;
       const base = src.getBoundingClientRect();
       const sx = out.width / base.width;
       const sy = out.height / base.height;
+      if (simulateWall && viewMode !== 'outside') {
+        g.save();
+        g.fillStyle = '#fff'; g.shadowColor = '#000'; g.shadowBlur = 4;
+        g.font = Math.max(12, 13 * sy) + 'px system-ui';
+        g.fillText('Simulated mucosa', 16 * sx, 30 * sy);
+        g.restore();
+      }
       const clocks = document.getElementById("clocks");
       if (clocks) {
         const r = clocks.getBoundingClientRect();
@@ -909,6 +1095,111 @@ airway ${w.toFixed(1)} mm wide`;
       return out;
     }
 
+    // Offline flight uses a fixed side-by-side frame, independent of window
+    // dimensions, live camera mode and the automatic endpoint reveal.
+    // Save the camera pose only. Copying children would duplicate the headlight
+    // every frame and force a new lighting shader for each successive render.
+    const savedInside = new THREE.PerspectiveCamera();
+    const flightCamera = new THREE.PerspectiveCamera(40, 1, 1, 5000);
+    const flightCanvas = document.createElement('canvas');
+    const flightClocks = document.createElement('canvas');
+    flightClocks.width = 260; flightClocks.height = 170;
+    let flightBuffer = null;
+    function flightFrame(station, width, height) {
+      if (!route || !((width === 1920 && height === 1080) ||
+                      (width === 1280 && height === 720))) return null;
+      const half = width / 2;
+      if (!flightBuffer || flightCanvas.width !== width || flightBuffer.revision !== routeRevision) {
+        flightBuffer?.target.dispose();
+        flightCanvas.width = width;
+        flightCanvas.height = height;
+        const target = new THREE.WebGLRenderTarget(half, height, {
+          colorSpace: THREE.SRGBColorSpace, samples: 2,
+        });
+        const pane = document.createElement('canvas');
+        pane.width = half; pane.height = height;
+        const image = new ImageData(half, height);
+        flightBuffer = { target, pane, image, revision: routeRevision,
+          bytes: new Uint8Array(image.data.buffer) };
+        // Keep a stable frontal view of the whole route, including the target.
+        const box = new THREE.Box3().setFromObject(airways);
+        for (const mesh of noduleMeshes) box.expandByObject(mesh);
+        box.expandByPoint(route.target);
+        for (const point of route.curve.points) box.expandByPoint(point);
+        const mid = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
+        flightCamera.aspect = half / height;
+        const distance = Math.max(size.x / flightCamera.aspect, size.y, 10)
+          / (1.65 * Math.tan(THREE.MathUtils.degToRad(flightCamera.fov / 2)));
+        flightCamera.position.copy(mid);
+        flightCamera.position.z += distance + size.z / 2;
+        flightCamera.lookAt(mid);
+        flightCamera.updateProjectionMatrix();
+      }
+      const { target, pane, image, bytes } = flightBuffer;
+      const g = flightCanvas.getContext('2d');
+      function drawHalf(cam, x) {
+        renderer.setRenderTarget(target);
+        renderer.clear();
+        renderer.render(world, cam);
+        renderer.readRenderTargetPixels(target, 0, 0, half, height, bytes);
+        pane.getContext('2d').putImageData(image, 0, 0);
+        // WebGL reads from the lower left.
+        g.save();
+        g.translate(x, height); g.scale(1, -1);
+        g.drawImage(pane, 0, 0);
+        g.restore();
+      }
+      savedInside.copy(insideCam, false);
+      const saved = { progress,
+        target: renderer.getRenderTarget(), air: airways.material,
+        wide: routeGroup.children[0].visible, markerVisible: marker.visible };
+      try {
+        progress = Math.min(route.length, Math.max(0, station));
+        insideCam.aspect = half / height;
+        insideCam.updateProjectionMatrix();
+        aimInsideCamera();
+        const scale = height / 720;
+        applyViewState('inside', height, scale);
+        drawHalf(insideCam, 0);
+        applyViewState('outside');
+        // A fixed-size marker stays visible over white airways at every zoom.
+        marker.visible = false;
+        drawHalf(flightCamera, half);
+        drawClocks(flightClocks.getContext('2d'));
+        g.save();
+        g.scale(scale, scale);
+        const tip = insideCam.position.clone().project(flightCamera);
+        g.beginPath();
+        g.arc(640 + (tip.x + 1) * 320, (1 - tip.y) * 360, 6, 0, 2 * Math.PI);
+        g.fillStyle = '#bbff35'; g.fill();
+        g.lineWidth = 2; g.strokeStyle = '#10232e'; g.stroke();
+        g.drawImage(flightClocks, 16, 580, 190, 124);
+        g.fillStyle = '#ffffff';
+        g.shadowColor = '#000'; g.shadowBlur = 4;
+        g.font = '14px system-ui';
+        g.fillText(simulateWall ? 'Endoluminal · simulated mucosa' : 'Endoluminal · plain CT surface', 18, 28);
+        g.fillText('Airway tree', 658, 28);
+        g.textAlign = 'right';
+        g.fillText('Simulated · CT-derived · research use', 1262, 28);
+        g.fillText('Route ' + progress.toFixed(1) + ' / ' + route.length.toFixed(1) + ' mm', 1262, 658);
+        g.fillText('Branch points ' + lookup(route.branches, progress) +
+          ' · Airway ' + (2 * lookup(route.radius, progress)).toFixed(1) + ' mm wide', 1262, 680);
+        g.fillStyle = '#ffd166';
+        g.fillText('Endpoint to target ' + route.gap.toFixed(1) + ' mm', 1262, 702);
+        g.restore();
+        return flightCanvas.toDataURL('image/jpeg', 0.92);
+      } finally {
+        renderer.setRenderTarget(saved.target);
+        progress = saved.progress;
+        insideCam.copy(savedInside, false);
+        applyViewState(inside ? 'inside' : 'outside');
+        airways.material = saved.air;
+        routeGroup.children[0].visible = saved.wide;
+        marker.visible = saved.markerVisible;
+      }
+    }
+
     let rec3d = null;
     let lastPosPost = 0;
     let active3d = false;
@@ -916,6 +1207,24 @@ airway ${w.toFixed(1)} mm wide`;
       if (ev.origin !== location.origin) return;
       const data = ev.data;
       if (!data) return;
+      if (data.type === "endo3d-snapshot" && ev.source === parent) {
+        let snapshot = null;
+        try {
+          if (route && innerWidth && innerHeight) {
+            keys.ArrowUp = keys.ArrowDown = false;
+            const scale = Math.min(renderer.getPixelRatio(), 1800 / Math.max(innerWidth, innerHeight));
+            const frame = composeEndoFrame(Math.round(innerWidth * scale), Math.round(innerHeight * scale), true);
+            snapshot = {
+              view: viewMode, station: progress, length: route.length,
+              endpoint: EndoRoute.sceneToRas(route.end.toArray(), sceneInfo.center_mm),
+              simulated: simulateWall && viewMode !== 'outside',
+              image: frame.toDataURL("image/jpeg", 0.95),
+            };
+          }
+        } catch (err) { console.error("Could not capture snapshot", err); }
+        parent.postMessage({type: "endo3d-snapshot-result", id: data.id, snapshot}, ev.origin);
+        return;
+      }
       if (data.type === "endo3d-capture" && ev.source) {
         let dataUrl = null;
         try { dataUrl = composeEndoFrame().toDataURL("image/png"); } catch (err) { dataUrl = null; }
@@ -931,7 +1240,11 @@ airway ${w.toFixed(1)} mm wide`;
         return;
       }
       if (data.type === "endo3d-set-lesion") {
-        // Re-plan to the confirmed Lesion, or back to the scene nodule.
+        // Reopening the panel resends the destination. Keep the current
+        // camera station when the destination has not changed.
+        const key = JSON.stringify([data.ras_mm, data.label]);
+        if (key === targetKey && route) return;
+        targetKey = key;
         const ras = Array.isArray(data.ras_mm) && data.ras_mm.length === 3
           ? data.ras_mm : null;
         if (ras) {
@@ -939,7 +1252,7 @@ airway ${w.toFixed(1)} mm wide`;
           const s = EndoRoute.rasToScene(ras, center);
           sceneTarget = null;
           lesionScene = new THREE.Vector3(s[0], s[1], s[2]);
-          setTarget([new THREE.Vector3(s[0], s[1], s[2])], "the Lesion", false);
+          setTarget([lesionScene.clone()], data.label || "the Lesion", false);
         } else if (noduleMeshes.length) {
           sceneTarget = noduleMeshes[0];
           lesionScene = null;
@@ -979,6 +1292,11 @@ airway ${w.toFixed(1)} mm wide`;
         return;
       }
       if (data.type === "endo3d-route-info" && ev.source) {
+        if (!route) {
+          ev.source.postMessage({ type: "endo3d-route-result", id: data.id,
+            error: "No endoluminal route for the selected target." }, ev.origin);
+          return;
+        }
         const forks = [];
         let last = 0;
         for (let i = 1; i < route.s.length; i++) {
@@ -986,23 +1304,17 @@ airway ${w.toFixed(1)} mm wide`;
         }
         ev.source.postMessage({
           type: "endo3d-route-result", id: data.id,
-          length: route.length, forks,
+          length: route.length, forks, revision: routeRevision,
         }, ev.origin);
         return;
       }
       if (data.type === "endo3d-render-at" && ev.source) {
-        const id = data.id;
-        (async () => {
-          if (!inside) setInside(true);
-          progress = Math.max(0, Math.min(route.length, Number(data.s) || 0));
-          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-          let dataUrl = null;
-          try {
-            dataUrl = composeEndoFrame(Number(data.width) || 0, Number(data.height) || 0)
-              .toDataURL("image/jpeg", 0.92);
-          } catch (err) { dataUrl = null; }
-          ev.source.postMessage({ type: "endo3d-render-result", id, dataUrl }, ev.origin);
-        })();
+        let dataUrl = null;
+        if (route && data.revision === routeRevision) {
+          try { dataUrl = flightFrame(Number(data.s), Number(data.width), Number(data.height)); }
+          catch (err) { console.error('Split fly-through failed', err); }
+        }
+        ev.source.postMessage({ type: "endo3d-render-result", id: data.id, dataUrl }, ev.origin);
         return;
       }
       if (data.type === "endo3d-record-start") {

@@ -34,10 +34,11 @@ four coordinated panels and export an image, PDF report, video, or orbit.
 
 - Segments airways, lobes and vessels from a chest CT Archive on-device.
 - Builds a patient-space airway graph and mesh model of the airway tree.
-- Marks one lesion per Case and plans a route to a `RouteTarget` with length,
-  generation, target gap, and branch points.
+- Select a detected nodule or use **Additional nodules** to mark a point on CT.
+  Selecting a nodule recalculates the route and updates its length,
+  generation, target gap and branch points.
 - Previews the plan in four panels (CT panes, 3D, topology, endoluminal) with
-  lesion/lymph-node annotations.
+  detected and manually marked nodules.
 - Exports images, PDF reports, video recordings, and orbit paths.
 - Keeps a local Case Library so a processed Case reopens without reprocessing.
 
@@ -88,9 +89,9 @@ unselected branches, plus case metrics and the route target summary.
   <img src="desktop/screenshots/panel2.png" alt="BronchoRoute Anatomical 3D" width="80%">
 </p>
 
-- `E` estimated airway · `D` distance to lesion · `V` view presets
+- `E` estimated airway · `D` distance to selected target · `V` view presets
 - Depth slider from trachea to distal airways
-- Nodule and lymph-node cards with add/remove and distance-to-airway metrics
+- Select a detected or additional nodule to change the route target
 - Renderer switch (`1`–`4`) and exports: Save image, Report (PDF), Record, Export orbit
 
 ### 3 · Topology map
@@ -103,7 +104,7 @@ distances, so you read the branching plan rather than the lung shape.
 </p>
 
 - Auto-spin / reset rotation, drag to pan, Shift-drag to rotate, scroll to zoom
-- Same sidebar, nodule/lymph/route-target data, and export controls
+- Shared nodule list, route target and export controls
 
 ### 4 · Endoluminal
 

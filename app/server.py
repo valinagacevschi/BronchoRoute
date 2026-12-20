@@ -53,6 +53,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app import report_snapshots
 from app.caseref import CASE_ID_RE, CaseRef
 from app.cases import (
     CANDIDATE_SCORE_MAX,
@@ -308,7 +309,7 @@ class LesionBody(BaseModel):
 
 
 class NodeBody(LesionBody):
-    """A Lymph-node mark: a point with a diameter and a short label."""
+    """An additional nodule: a point with a diameter and a short label."""
 
     label: str | None = Field(default=None, max_length=40)
 
@@ -1057,7 +1058,7 @@ def api_delete_lesion(case_id: str):
 
 @app.put("/api/cases/{case_id}/nodes")
 async def api_add_node(case_id: str, request: Request):
-    """Add a Lymph-node mark. The shared crosshair supplies its position."""
+    """Add an additional nodule. The shared crosshair supplies its position."""
     clinician = _require_clinician()
     body = await _json_body(request)
     try:
@@ -1086,7 +1087,7 @@ def api_delete_node(case_id: str, node_id: int):
 
 @app.post("/api/cases/{case_id}/nodes/{node_id}/route")
 def api_route_to_node(case_id: str, node_id: int):
-    """Make a Lymph-node mark the active RouteTarget POI."""
+    """Make an additional nodule the active RouteTarget POI."""
     clinician = _require_clinician()
     try:
         result = route_to_node_mark(case_id, node_id, clinician["clinician"])
@@ -1099,18 +1100,69 @@ def api_route_to_node(case_id: str, node_id: int):
     return {"route_target": result}
 
 
+@app.get("/api/cases/{case_id}/snapshots")
+def api_snapshots(case_id: str):
+    try:
+        items = report_snapshots.snapshots(CaseRef.parse(case_id))
+    except UnknownCase as exc:
+        raise _http_for_case(exc) from exc
+    return JSONResponse(items, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/cases/{case_id}/snapshots", status_code=201)
+def api_add_snapshot(case_id: str, body: report_snapshots.Capture):
+    try:
+        return {"id": report_snapshots.append(CaseRef.parse(case_id), body)}
+    except (UnknownCase, ValueError) as exc:
+        raise _http_for_case(exc) from exc
+
+
+@app.delete("/api/cases/{case_id}/snapshots/{number}")
+def api_remove_snapshot(case_id: str, number: int):
+    try:
+        if not report_snapshots.remove(CaseRef.parse(case_id), number):
+            raise HTTPException(status_code=404, detail="Snapshot not found")
+        return {"removed": number}
+    except UnknownCase as exc:
+        raise _http_for_case(exc) from exc
+
+
 @app.get("/api/cases/{case_id}/report")
 def api_case_report(case_id: str):
-    """Printable report of the current Case (Lesion, nodes, route)."""
+    return _case_report(case_id)
+
+
+@app.post("/api/cases/{case_id}/report")
+async def api_print_case(case_id: str, request: Request):
+    """Receive both rendered maps for this print job only."""
+    from urllib.parse import parse_qsl
+
+    if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
+        raise HTTPException(status_code=415, detail="Expected form data")
+    payload = bytearray()
+    async for chunk in request.stream():
+        payload.extend(chunk)
+        if len(payload) > 20_000_000:
+            raise HTTPException(status_code=413, detail="Report maps are too large")
+    try:
+        maps = dict(parse_qsl(payload.decode("ascii"), max_num_fields=2))
+    except ValueError as exc:
+        raise _http_for_case(exc) from exc
+    return await run_in_threadpool(_case_report, case_id, maps)
+
+
+def _case_report(case_id: str, maps: dict | None = None):
     from app.report import render_case_report
 
     try:
-        html_body = render_case_report(case_id)
+        html_body = render_case_report(case_id, maps=maps)
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_case(exc) from exc
     return HTMLResponse(
         html_body,
-        headers={"Content-Security-Policy": REPORT_CSP},
+        headers={"Content-Security-Policy": REPORT_CSP + (
+            "; img-src data:" if "data:image/jpeg;base64," in html_body else ""),
+            "Cache-Control": "no-store"},
     )
 
 

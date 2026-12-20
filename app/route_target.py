@@ -512,9 +512,9 @@ def set_route_target(
 ) -> dict:
     """Confirm RouteTarget from a candidate or a snapped custom point.
 
-    A Lesion is required unless the caller names the POI directly. A Lymph-node
-    route passes the node in `poi_ras_mm`; then the target gap is measured from
-    the node and no Lesion is needed. Metrics and the write share one lock.
+    A Lesion is required unless the caller names the POI directly. An additional nodule
+    supplies its centre in `poi_ras_mm`. The target gap is measured from
+    this point and no Lesion is needed. Metrics and the write share one lock.
     """
     ref = CaseRef.parse(case_id)
     path = ref.case_json
@@ -653,7 +653,7 @@ def clear_route_target(case_id: str, clinician: str | None = None) -> dict:
 def route_to_node_mark(
     case_id: str, node_id: object, clinician: str | None = None
 ) -> dict | None:
-    """Plan the airway route to a stored Lymph-node mark.
+    """Plan the airway route to a stored additional nodule.
 
     The Lesion stays in place; the node becomes the POI, so the target gap is
     measured from the node. Returns None when no reachable candidate exists.
@@ -672,7 +672,7 @@ def route_to_node_mark(
                 node = mark
                 break
     if node is None:
-        raise ValueError(f"node mark {wanted} not found")
+        raise ValueError(f"additional nodule {wanted} not found")
     node_ras = [float(v) for v in node["ras_mm"]]
     eff = effective_for_case(case_id, record)
     candidates = rank_route_target_candidates(eff["graph"], record, node_ras)

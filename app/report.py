@@ -1,8 +1,8 @@
 """Printable Case report from live case data.
 
 The version report (`app.versions.render_version_report`) renders a frozen
-snapshot only. This report covers the current Case: the Lesion, Lymph-node
-marks, and the active RouteTarget, so a clinician can save the plan to PDF
+snapshot only. This report covers the current Case: the Lesion, additional
+nodules, and the active RouteTarget, so a clinician can save the plan to PDF
 before any sign-off.
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from app.caseref import CaseRef
+from app.report_snapshots import appendix, overview
 from app.cases import (
     ReviewBlocked,
     UnknownCase,
@@ -59,7 +60,7 @@ def _route_summary(case: dict, payload: dict) -> dict:
     }
 
 
-def render_case_report(case_id: str, case: dict | None = None) -> str:
+def render_case_report(case_id: str, case: dict | None = None, *, maps: dict | None = None) -> str:
     ref = CaseRef.parse(case_id)
     case = case if isinstance(case, dict) else load_case_record(ref)
     try:
@@ -67,6 +68,8 @@ def render_case_report(case_id: str, case: dict | None = None) -> str:
     except (ReviewBlocked, UnknownCase, FileNotFoundError, ValueError):
         payload = {}
 
+    route = _route_summary(case, payload)
+    manual_target = str(route.get("poi_kind")).startswith("node:")
     lesion = case.get("lesion") if isinstance(case.get("lesion"), dict) else {}
     lesions = lesion_entries(case)
     lesion_rows = []
@@ -81,7 +84,7 @@ def render_case_report(case_id: str, case: dict | None = None) -> str:
             f"<td>{index}</td>"
             f"<td>{_esc(_fmt_ras(item.get('ras_mm')))}</td>"
             f"<td>{_esc(_fmt_mm(item.get('diameter_mm')))} mm</td>"
-            f"<td>{'active' if active else '—'}</td>"
+            f"<td>{'active' if active and not manual_target else '—'}</td>"
             "</tr>"
         )
     lesions_html = "".join(lesion_rows)
@@ -92,7 +95,6 @@ def render_case_report(case_id: str, case: dict | None = None) -> str:
         if lesions_html else "<p>No Lesion.</p>"
     )
     marks = case.get("node_marks") if isinstance(case.get("node_marks"), list) else []
-    route = _route_summary(case, payload)
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     spacing = _series_field(case, "spacing_mm")
@@ -109,7 +111,7 @@ def render_case_report(case_id: str, case: dict | None = None) -> str:
         active = route.get("poi_kind") == f"node:{node_id}"
         node_rows.append(
             "<tr>"
-            f"<td>{_esc(mark.get('label') or f'Lymph node {node_id}')}</td>"
+            f"<td>{_esc(mark.get('label') or f'Additional nodule {node_id}')}</td>"
             f"<td>{_esc(_fmt_mm(mark.get('diameter_mm')))} mm</td>"
             f"<td>{_esc(_fmt_ras(mark.get('ras_mm')))}</td>"
             f"<td>{'active target' if active else '—'}</td>"
@@ -119,7 +121,7 @@ def render_case_report(case_id: str, case: dict | None = None) -> str:
         "<table><tr><th>Mark</th><th>Diameter</th><th>RAS mm</th><th>Route</th></tr>"
         + "".join(node_rows)
         + "</table>"
-        if node_rows else "<p>No Lymph-node marks.</p>"
+        if node_rows else "<p>No additional nodules.</p>"
     )
 
     review = payload.get("review") if isinstance(payload.get("review"), list) else []
@@ -138,7 +140,7 @@ def render_case_report(case_id: str, case: dict | None = None) -> str:
     poi_label = "Lesion"
     if isinstance(route.get("poi_kind"), str) and route["poi_kind"].startswith("node:"):
         node_id = route["poi_kind"].split(":", 1)[1]
-        poi_label = f"Lymph node {node_id}"
+        poi_label = f"Additional nodule {node_id}"
         for mark in marks:
             if isinstance(mark, dict) and str(mark.get("id")) == node_id:
                 poi_label = str(mark.get("label") or poi_label)
@@ -166,6 +168,14 @@ def render_case_report(case_id: str, case: dict | None = None) -> str:
   ul {{ margin: 0; padding-left: 1.2rem; }}
   .meta {{ color: #5D7280; font-size: 12px; margin-bottom: 16px; }}
   .foot {{ margin-top: 28px; color: #5D7280; font-size: 11px; }}
+  .snapshots {{ break-before: page; }}
+  .snapshots h2 {{ margin-top: 0; }}
+  .snapshots figure {{ margin: 0 0 6mm; break-inside: avoid; }}
+  .snapshots img {{ display: block; width: 100%; height: 92mm; object-fit: contain; background: #101419; }}
+  .snapshots figcaption {{ font-size: 12px; margin-top: 2mm; line-height: 1.4; }}
+  .overview img {{ background: #fff; }}
+  .overview figcaption {{ margin-bottom: 1mm; }}
+  .snapshots .foot {{ margin-top: 4mm; }}
   @media print {{
     body {{ max-width: none; width: auto; padding: 0; }}
     a {{ color: inherit; text-decoration: none; }}
@@ -186,7 +196,7 @@ def render_case_report(case_id: str, case: dict | None = None) -> str:
   <h2>Lesions</h2>
   {lesions_table}
 
-  <h2>Lymph-node marks</h2>
+  <h2>Additional nodules</h2>
   {nodes_html}
 
   <h2>Route</h2>
@@ -209,6 +219,8 @@ def render_case_report(case_id: str, case: dict | None = None) -> str:
 
   <p class="foot">Simulated · CT-derived · research use. Not a medical device.
   Not for diagnosis or treatment decisions.</p>
+  {overview(ref, maps) if maps is not None else ""}
+  {appendix(ref)}
 </body>
 </html>
 """

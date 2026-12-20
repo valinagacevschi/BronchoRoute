@@ -41,6 +41,7 @@ const {
   isPngBytes,
   resolveSaveImageBaseDir,
   saveImageDefaultPath,
+  isCaseId,
   isSaveReportName,
   saveReportDefaultPath,
   isSaveVideoName,
@@ -515,7 +516,7 @@ async function saveReport(event, payload) {
   }
   const caseId = payload && payload.caseId;
   const defaultName = payload && payload.defaultName;
-  if (typeof caseId !== "string" || !/^local-\d{3}$/.test(caseId)) {
+  if (!isCaseId(caseId)) {
     throw new Error("Invalid report case");
   }
   if (!isSaveReportName(defaultName)) {
@@ -551,9 +552,21 @@ async function saveReport(event, payload) {
     },
   });
   try {
+    const maps = payload.maps;
+    if (!maps || ![maps.anatomical, maps.topology].every(
+      value => typeof value === "string" && value.length <= 8000000 && value.startsWith("data:image/jpeg;base64,")
+    )) throw new Error("Missing report maps");
+    const form = new URLSearchParams({ anatomical: maps.anatomical, topology: maps.topology });
     await reportWindow.loadURL(
       `http://127.0.0.1:${allowedPort}/api/cases/${encodeURIComponent(caseId)}/report`,
+      { postData: [{ type: "rawData", bytes: Buffer.from(form.toString()) }],
+        extraHeaders: "Content-Type: application/x-www-form-urlencoded\r\n" },
     );
+    // Never save an error page or a report with missing snapshot images.
+    const ready = await reportWindow.webContents.executeJavaScript(
+      'document.querySelectorAll(".overview img").length === 2 && Array.from(document.images).every(i => i.complete && i.naturalWidth > 0)'
+    );
+    if (!ready) throw new Error("Report images could not be loaded");
     const pdf = await reportWindow.webContents.printToPDF({
       printBackground: true,
       pageSize: "A4",

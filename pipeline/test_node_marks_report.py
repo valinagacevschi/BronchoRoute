@@ -1,4 +1,4 @@
-"""Lymph-node marks, routing to a node, and the live Case report."""
+"""Additional nodules, routing to a node, and the live Case report."""
 
 from __future__ import annotations
 
@@ -99,6 +99,7 @@ def test_route_to_node_without_lesion(client, harness, fake_home):
     target = routed.json()["route_target"]
     assert target["poi_kind"] == "node:1"
     payload = client.get("/api/cases/local-001/payload?allow_review=1").json()
+    assert payload["node_marks"][0]["label"] == "Additional nodule 1"
     assert payload["lesion"] is None
     assert payload["poi_kind"] == "node:1"
     assert payload["target_gap_mm"] is not None
@@ -139,6 +140,8 @@ def test_case_report_html(client, harness, fake_home):
     )
     body = res.text
     assert "BronchoRoute — case report" in body
+    assert "Additional nodules" in body
+    assert "<td>active</td>" not in body
     assert body.count("Station 11R") >= 2  # node table row + active target
     assert "Target gap" in body
     assert "Simulated · CT-derived · research use" in body

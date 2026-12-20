@@ -105,6 +105,14 @@ def test_about_dialog(server):
         dialog = page.locator("#about-dialog")
         dialog.wait_for(state="visible")
         text = dialog.inner_text()
+        assert "An independent research and development initiative in bronchoscopic navigation" in text
+        assert dialog.locator("#about-authors strong").all_inner_texts() == [
+            "Valentin Nagacevschi", "Tudor Toma, MD, PhD, FRCP",
+        ]
+        clinical = dialog.locator("#about-authors p").nth(1).inner_text()
+        assert "Consultant Respiratory Physician, London, UK." in clinical
+        assert "Clinical Lead and Co-creator" in clinical
+        assert "Technical Lead and AI Systems Architect, London, UK." in text
         assert "Research and education tool. Not a medical device. Not for diagnosis or treatment decisions." in text
         # inner_text follows CSS uppercase; the heading source is "Sponsors".
         assert page.locator("#about-sponsors-section h3").text_content() == "Sponsors"

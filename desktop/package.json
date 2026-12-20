@@ -1,7 +1,7 @@
 {
   "name": "bronchoroute",
   "productName": "BronchoRoute",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "private": true,
   "description": "BronchoRoute desktop shell",
   "main": "main.js",
@@ -11,10 +11,11 @@
     "smoke": "node scripts/smoke.js",
     "build:python": "bash scripts/build-python.sh",
     "build:ffmpeg": "bash scripts/build-ffmpeg.sh",
-    "pack": "electron-builder --mac dir --arm64 --publish never",
+    "pack": "npm run build:icon && electron-builder --mac dir --arm64 --publish never",
     "smoke:packaged": "node scripts/smoke-packaged.js",
     "sign": "bash scripts/sign-and-notarize.sh",
-    "sign:adhoc": "IDENTITY=- bash scripts/sign-and-notarize.sh"
+    "sign:adhoc": "IDENTITY=- bash scripts/sign-and-notarize.sh",
+    "build:icon": "bash scripts/build-icon.sh"
   },
   "build": {
     "appId": "ro.appcenter.bronchoroute",
@@ -59,7 +60,7 @@
           ]
         }
       ],
-      "icon": "build-resources/icon.icns",
+      "icon": "build/icon.icns",
       "minimumSystemVersion": "14.0",
       "identity": null
     },

@@ -851,7 +851,7 @@ def set_lesion(
             entries.append(lesion)
         previous = record.get("lesion")
         if not isinstance(previous, dict) or previous.get("id") != lesion["id"]:
-            # A newly active Lesion owns the route; drop a Lymph-node target.
+            # A newly active Lesion owns the route; drop an additional nodule target.
             record.pop("route_target", None)
         _store_lesions(record, entries, lesion)
         record.setdefault("records", []).append(entry)
@@ -968,12 +968,12 @@ def clear_lesion(case_id: str, clinician: str) -> dict:
 
 def _clean_node_label(value: object, node_id: int) -> str:
     if value is None:
-        return f"Lymph node {node_id}"
+        return f"Additional nodule {node_id}"
     if not isinstance(value, str):
         raise ValueError("label must be a string")
     label = " ".join(value.split())
     if not label:
-        return f"Lymph node {node_id}"
+        return f"Additional nodule {node_id}"
     if len(label) > MAX_NODE_LABEL_CHARS:
         raise ValueError(
             f"label must be {MAX_NODE_LABEL_CHARS} characters or fewer"
@@ -988,15 +988,15 @@ def set_node_mark(
     diameter_mm: float | None = None,
     label: str | None = None,
 ) -> dict:
-    """Add one Lymph-node mark to the Case, with a diameter and a short label."""
-    coords = validate_lesion_ras(case_id, ras_mm, label="node")
+    """Add one additional nodule to the Case, with a diameter and a short label."""
+    coords = validate_lesion_ras(case_id, ras_mm, label="additional nodule")
 
     def apply(record: dict) -> dict:
         marks = record.get("node_marks")
         if not isinstance(marks, list):
             marks = []
         if len(marks) >= MAX_NODE_MARKS:
-            raise ValueError(f"a Case holds at most {MAX_NODE_MARKS} node marks")
+            raise ValueError(f"a Case holds at most {MAX_NODE_MARKS} additional nodules")
         used = {
             int(mark["id"]) for mark in marks
             if isinstance(mark, dict) and mark.get("id") is not None
@@ -1028,13 +1028,13 @@ def clear_node_mark(case_id: str, node_id: object) -> dict:
     def apply(record: dict) -> dict:
         marks = record.get("node_marks")
         if not isinstance(marks, list):
-            raise ValueError(f"node mark {wanted} not found")
+            raise ValueError(f"additional nodule {wanted} not found")
         kept = [
             mark for mark in marks
             if not (isinstance(mark, dict) and int(mark.get("id", -1)) == wanted)
         ]
         if len(kept) == len(marks):
-            raise ValueError(f"node mark {wanted} not found")
+            raise ValueError(f"additional nodule {wanted} not found")
         if kept:
             record["node_marks"] = kept
         else:

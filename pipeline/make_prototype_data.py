@@ -251,8 +251,8 @@ def build_payload(graph: dict, case_record: dict, allow_review: bool,
     CLI `--target` (interim): nearest centreline sample to `target` is the route
     end; `target` is also the POI for the gap line.
     Explicit `end_edge`/`end_sample` (Phase 4c): truncate at that sample; POI /
-    gap use case lesion when present, else `target`. A route to a Lymph node
-    passes that node in `poi_ras_mm`; `poi_kind` labels it. Route starts at
+    gap use case lesion when present, else `target`. A route to an additional nodule
+    passes its centre in `poi_ras_mm`; `poi_kind` labels it. Route starts at
     confirmed RouteStart (`start_node`) when given, else graph root.
     When `end_ras_mm` is set, fly ends at that exact point (appended after the
     last original vertex at or before `end_sample`). Stored gap fields win over

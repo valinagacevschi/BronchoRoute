@@ -39,6 +39,7 @@ const {
   isPngBytes,
   resolveSaveImageBaseDir,
   saveImageDefaultPath,
+  isCaseId,
   isSaveReportName,
   saveReportDefaultPath,
   JPEG_MAX_BYTES,
@@ -561,4 +562,9 @@ test("start page URL opens panel 1 focused on the first nodule", () => {
       + "&variant=ct-panes&focus=nodule",
   );
   assert.equal(startPageUrl(origin, null), `${origin}/renderer.template.html`);
+});
+
+test("case ids accept local- plus three or more digits", () => {
+  for (const id of ["local-001", "local-999", "local-1000"]) assert.equal(isCaseId(id), true, id);
+  for (const id of ["local-01", "local-1a", "x-001", "", null, 7]) assert.equal(isCaseId(id), false, String(id));
 });

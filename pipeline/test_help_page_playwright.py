@@ -144,8 +144,8 @@ def test_help_sheet_sections_and_escape(server):
         overlay.wait_for(state="visible", timeout=30_000)
         headings = overlay.locator(".help-section h2").all_inner_texts()
         for wanted in [
-            "Mark a lesion",
-            "RouteTarget",
+            "Mark a target",
+            "Route Target",
             "Layers and panels",
             "Endoluminal 3D view",
             "Export",
@@ -153,8 +153,8 @@ def test_help_sheet_sections_and_escape(server):
         ]:
             assert wanted in headings
         text = overlay.inner_text()
-        assert "Mark Lesion" in text
-        assert "The lesion is saved when you release the pointer" in text
+        assert "Additional nodules" in text
+        assert "The marker is saved when you release the pointer" in text
         page.keyboard.press("Escape")
         overlay.wait_for(state="hidden", timeout=10_000)
         browser.close()

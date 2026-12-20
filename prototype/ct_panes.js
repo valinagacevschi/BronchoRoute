@@ -302,7 +302,7 @@ window.CtPanes = (function () {
     };
     const estimatedDrawn = { axial: 0, coronal: 0, sagittal: 0 };
     let marking = false;
-    let markingKind = null; // "lesion" (tests/API) or "node" (the Lymph nodes +)
+    let markingKind = null; // "lesion" (tests/API) or "node" (the Additional nodules +)
     let provisionalDiameter = LESION_DIAMETER_DEFAULT;
     let lesionDrag = null;
     let highlightRouteOis = new Set();
@@ -350,7 +350,7 @@ window.CtPanes = (function () {
       geometry: { sliceFrame, lesionSliceGeometry, worldToVoxelCont },
       sharedPos,
       lesionsOf: () => lesions,
-      activeLesionOf: () => lesion,
+      activeLesionOf: () => airway.route_target?.poi_kind?.startsWith("node:") ? null : lesion,
       onConfirmed: (next, all) => {
         lesion = next;
         lesions = Array.isArray(all)
@@ -1073,7 +1073,7 @@ window.CtPanes = (function () {
         lesionDraw[key] = drawOneLesion(
           ctx, map, fit, fixed, provisional, provisionalDiameter,
           nodeMarking ? NODE_MARK_2D : "#e85d4c",
-          nodeMarking ? "Node" : "Lesion",
+          nodeMarking ? "Additional nodule" : "Lesion",
         );
         return;
       }
@@ -1117,7 +1117,7 @@ window.CtPanes = (function () {
         const uv = map.uvFromIjk(ijk[0], ijk[1], ijk[2]);
         const sx = fit.ox + uv.u * fit.drawW;
         const sy = fit.oy + uv.v * fit.drawH;
-        const label = mark.label || `Node ${mark.id}`;
+        const label = mark.label || `Additional nodule ${mark.id}`;
         ctx.save();
         ctx.strokeStyle = NODE_MARK_2D;
         ctx.fillStyle = NODE_MARK_2D;
@@ -1900,6 +1900,7 @@ window.CtPanes = (function () {
         airway.route = Array.isArray(edgeIds)
           ? edgeIds.map(Number).filter((n) => Number.isFinite(n))
           : [];
+        candidates.setItems(airway.candidates);
         syncOverlayEnablement();
         drawAll();
       },
