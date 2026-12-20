@@ -35,6 +35,17 @@ def _series_field(record: dict, key: str) -> object:
     return None
 
 
+def _absolute_endpoint(payload: dict) -> list[float] | None:
+    """Airway endpoint in RAS mm. The payload stores it relative to origin_mm."""
+    try:
+        end, origin = payload.get("endpoint"), payload.get("origin_mm")
+        if end is None or origin is None:
+            return None
+        return [float(end[i]) + float(origin[i]) for i in range(3)]
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
 def _route_summary(case: dict, payload: dict) -> dict:
     target = payload.get("route_target")
     if not isinstance(target, dict):
@@ -52,6 +63,7 @@ def _route_summary(case: dict, payload: dict) -> dict:
         "inside": inside,
         "generation": target.get("generation"),
         "length": target.get("route_length_mm"),
+        "endpoint": _absolute_endpoint(payload),
         "lobe": target.get("lobe"),
         "airway": target.get("airway_name"),
         "poi_kind": target.get("poi_kind") or payload.get("poi_kind"),

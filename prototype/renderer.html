@@ -1,4 +1,4 @@
-<!-- Changes: N note dialog, Settings trace controls, and usage-trace events. -->
+<!-- Changes: endoluminal view and motion traced; notes carry position; automatic overlay defaults are not toggles. -->
 <!-- Changes: Reset case returns to the post-processing state, panel 1, first nodule picked. -->
 <!-- Changes: RouteTarget is auto-picked; candidate cards, point picking, and realism controls removed. -->
 <!-- Changes: shared ? help button and help sheet on every screen (#71). -->
@@ -1396,7 +1396,14 @@ function saveNote() {
   const text = noteText.value;
   closeNote();
   if (!text.trim()) return;
-  traceEvent("note", { text, panel: VARIANTS[variant] ? VARIANTS[variant].key : null });
+  const data = { text, panel: VARIANTS[variant] ? VARIANTS[variant].key : null };
+  const position = SharedPos.get();
+  if (position && position.every(Number.isFinite)) data.position = position.map(v => Math.round(v * 10) / 10);
+  if (variant === 1 && endoRouteState) {
+    data.station = Math.round(endoRouteState.station * 100) / 100;
+    data.length = Math.round(endoRouteState.length * 100) / 100;
+  }
+  traceEvent("note", data);
 }
 document.getElementById("note-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -2119,8 +2126,8 @@ let estimatedDrawnPoints = 0;
 let topologyEstimatedDrawn = 0;
 let topologyEstimatedLabels = 0;
 let estimatedDefaultVariant = null;
-function setShowEstimatedAirway(on) {
-  if (showEstimatedAirway !== !!on) traceEvent("overlay_toggle", { overlay: "estimated_airway", on: !!on });
+function setShowEstimatedAirway(on, record = true) {
+  if (record && showEstimatedAirway !== !!on) traceEvent("overlay_toggle", { overlay: "estimated_airway", on: !!on });
   showEstimatedAirway = !!on;
   const key = document.getElementById("view-e-key");
   if (key) {
@@ -5944,6 +5951,10 @@ function endo3dMessageToWorld(data) {
     : [-pos[0] - center[0], pos[2] + center[2], pos[1] + center[1]];
 }
 
+let lastTracedEndoPos = null;
+let lastTracedEndoView = null;
+let endoRouteState = null;
+
 function moveSharedAlongRoute(deltaMm) {
   if (!A) return;
   const current = SharedPos.get();
@@ -6055,10 +6066,28 @@ window.addEventListener("message", (ev) => {
     if (variant === 1) setReadout({ gen: "—", rad: "—", togo: "—", turns: "—" });
     return;
   }
+  if (fromEndo && data.type === "endo3d-view") {
+    if (["inside", "outside", "split"].includes(data.view) && data.view !== lastTracedEndoView) {
+      lastTracedEndoView = data.view;
+      traceEvent("view_mode", { view: data.view });
+    }
+    return;
+  }
   if (data.type === "endo3d-position") {
     if (variant !== 1) return;
     const world = endo3dMessageToWorld(data);
-    if (world) SharedPos.set(world, "endoluminal");
+    if (world) {
+      SharedPos.set(world, "endoluminal");
+      // The iframe posts at 10 Hz even when still; trace only real movement.
+      const rounded = world.map(v => Math.round(v * 10) / 10);
+      if (!lastTracedEndoPos || Math.hypot(...rounded.map((v, i) => v - lastTracedEndoPos[i])) > 0.05) {
+        lastTracedEndoPos = rounded;
+        traceContinuous("route_position", rounded);
+      }
+    }
+    if (Number.isFinite(data.station) && Number.isFinite(data.length)) {
+      endoRouteState = { station: data.station, length: data.length };
+    }
     // Panel 4 draws in the iframe, so its Position rows come from its metrics.
     if (Number.isFinite(data.gen) && Number.isFinite(data.radius)
         && Number.isFinite(data.togo) && Number.isFinite(data.turns)) {
@@ -6635,7 +6664,7 @@ function render() {
   document.getElementById("g-nav-title").textContent = "Position";
   if (estimatedDefaultVariant !== variant) {
     estimatedDefaultVariant = variant;
-    setShowEstimatedAirway(variant === 0 || variant === 2);
+    setShowEstimatedAirway(variant === 0 || variant === 2, false);
   }
   // Depth is the legend for the airway depth colour, used only in 3D and topology.
   const depthGroup = document.querySelector(".group-depth");
@@ -6701,6 +6730,7 @@ function setupRouteTargetPanel() {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(routeTargetErrorDetail(body, res.status));
     const previousTarget = JSON.stringify([A.lesion, activeNodeId(), activeTargetRas()]);
+    const previousRoute = JSON.stringify([A.route, A.endpoint]);
     for (const key of Object.keys(A)) {
       if (!Object.prototype.hasOwnProperty.call(body, key)) delete A[key];
     }
@@ -6709,6 +6739,9 @@ function setupRouteTargetPanel() {
       resetSceneTrail();
       ensureSceneTrail().catch(() => null);
     }
+    // Station and length belong to the old route; a note must not carry them
+    // until the iframe posts a position on the new route.
+    if (JSON.stringify([A.route, A.endpoint]) !== previousRoute) endoRouteState = null;
     CHILDREN.clear();
     for (const edge of A.edges) {
       if (!CHILDREN.has(edge.f)) CHILDREN.set(edge.f, []);
@@ -9058,6 +9091,8 @@ document.getElementById("flythrough-cancel").addEventListener("click", () => {
 });
 
 if (DEBUG) {
+  // Test hook: lets the trace UI test read the station state and reload the payload.
+  window.__route_state_debug = { state: () => endoRouteState, reload: () => refreshCasePayload() };
   function mainBronchusNodes() {
     const carina = carinaNodeId();
     const children = (CHILDREN.get(carina) || []).map(e => ({

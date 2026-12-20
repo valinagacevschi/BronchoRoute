@@ -394,3 +394,31 @@ def test_note_carries_position_and_endoluminal_station(server, tmp_pipeline):
         assert 0 <= data["station"] <= data["length"]
         assert not errors, errors
         browser.close()
+
+
+def test_route_change_clears_the_endoluminal_station_before_a_new_position_arrives(server, tmp_pipeline):
+    _put_settings(server, {"record_traces": True})
+    with _playwright_or_skip()() as playwright:
+        browser, page, errors = _open_viewer(playwright, server)
+        _open_endoluminal(page)
+        page.wait_for_function("() => window.__route_state_debug.state() !== null", timeout=30_000)
+
+        # An unchanged payload keeps the state.
+        assert page.evaluate(
+            "async () => { await __route_state_debug.reload(); return __route_state_debug.state() !== null; }"
+        ) is True
+
+        # Serve a payload whose route differs. reloadCasePayload runs synchronously after
+        # its last await, so no iframe position can refill the state before it is read.
+        def changed_route(route):
+            body = route.fetch().json()
+            body["route"] = [*body.get("route", []), 0]
+            route.fulfill(json=body)
+
+        page.route("**/api/cases/local-001/payload*", changed_route)
+        state = page.evaluate(
+            "async () => { await __route_state_debug.reload(); return __route_state_debug.state(); }"
+        )
+        assert state is None
+        assert not errors, errors
+        browser.close()

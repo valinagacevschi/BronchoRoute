@@ -1,9 +1,10 @@
-# Changes: appendix and report flag captures taken on an earlier route.
+# Changes: appendix and report flag captures taken on an earlier route (length or endpoint).
 """Ordered, case-local captures for the live report. Frozen reports stay immutable."""
 from __future__ import annotations
 
 import base64
 import json
+import math
 from contextlib import closing
 from io import BytesIO
 import sqlite3
@@ -116,7 +117,13 @@ def _earlier_route(item: dict, route: dict | None) -> bool:
         return False
     if not route.get("present") or route.get("stale") or route.get("length") is None:
         return True
-    return abs(item["length"] - float(route["length"])) > 0.5
+    if abs(item["length"] - float(route["length"])) > 0.5:
+        return True
+    try:
+        gap = math.dist(item["endpoint"], route["endpoint"])
+    except (KeyError, TypeError, ValueError):
+        return False  # unknown endpoint: the length rule above is all we have
+    return gap > 0.5
 
 
 def earlier_route_warning(ref: CaseRef, route: dict) -> str:
