@@ -1,3 +1,4 @@
+// Changes: trace export file name and result validation.
 // Changes: desktop start URL opens the editing page, not the read-only viewer (#70).
 // Changes: sidecar env carries the downloaded realism model path (#67).
 // Changes: research footer asserted from template text; DISCLAIMER export gone.
@@ -41,6 +42,8 @@ const {
   saveImageDefaultPath,
   isCaseId,
   isSaveReportName,
+  isTraceExportName,
+  traceExportResult,
   saveReportDefaultPath,
   JPEG_MAX_BYTES,
   isSaveVideoName,
@@ -567,4 +570,44 @@ test("start page URL opens panel 1 focused on the first nodule", () => {
 test("case ids accept local- plus three or more digits", () => {
   for (const id of ["local-001", "local-999", "local-1000"]) assert.equal(isCaseId(id), true, id);
   for (const id of ["local-01", "local-1a", "x-001", "", null, 7]) assert.equal(isCaseId(id), false, String(id));
+});
+
+test("trace export names are timestamped zips, with an optional counter", () => {
+  const ok = [
+    "bronchoroute-traces-20261220-101500.zip",
+    "bronchoroute-traces-20261220-101500-2.zip",
+  ];
+  const bad = [
+    "../bronchoroute-traces-20261220-101500.zip",
+    "bronchoroute-traces-20261220.zip",
+    "bronchoroute-traces-20261220-101500.zip.exe",
+    "traces.zip",
+    "/Users/x/bronchoroute-traces-20261220-101500.zip",
+    "",
+    null,
+    7,
+  ];
+  for (const name of ok) assert.equal(isTraceExportName(name), true, name);
+  for (const name of bad) assert.equal(isTraceExportName(name), false, String(name));
+});
+
+test("trace export result shows a file name or a fixed message, never server text", () => {
+  assert.deepEqual(
+    traceExportResult(200, { file_name: "bronchoroute-traces-20261220-101500.zip", size_bytes: 9 }),
+    { ok: true, fileName: "bronchoroute-traces-20261220-101500.zip" },
+  );
+  const failures = [
+    [404, { detail: "no traces recorded yet" }],
+    [422, { detail: "/Users/x/secret is not Downloads" }],
+    [500, { detail: "OSError at /Users/x/Downloads" }],
+    [200, { file_name: "../evil.zip" }],
+    [200, null],
+  ];
+  for (const [status, body] of failures) {
+    const result = traceExportResult(status, body);
+    assert.equal(result.ok, false);
+    assert.equal(typeof result.error, "string");
+    assert.equal(result.error.includes("/Users"), false);
+  }
+  assert.match(traceExportResult(404, {}).error, /No traces/);
 });

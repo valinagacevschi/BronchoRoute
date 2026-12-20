@@ -53,8 +53,8 @@ CLIENT_EVENTS: dict[str, frozenset[str]] = {
         "node_mark_deleted": ("id",),
         "route_target_set": ("ras", "gap_mm"),
         "route_target_cleared": (),
-        "route_start_set": ("ras",),
-        "walkthrough_set": ("value",),
+        "route_start_set": ("ras", "node"),
+        "walkthrough_set": ("fork", "value"),
         "bridge_decision": ("bridge", "decision"),
         "review_signoff": ("state",),
         "image_saved": ("file_name", "view", "size_bytes"),
@@ -100,16 +100,23 @@ def recording_enabled() -> bool:
     return _setting_on("record_traces")
 
 
+_install_ids: dict[str, str] = {}
+
+
 def install_id() -> str:
     """Random per-install UUID kept with the other settings."""
     target = settings_path()
+    cached = _install_ids.get(str(target))
+    if cached:
+        return cached
     with json_file_lock(target):
         data = read_settings(target)
         value = data.get("install_id")
         if not isinstance(value, str):
             value = str(uuid.uuid4())
             atomic_write_json(target, {**data, "install_id": value})
-        return value
+    _install_ids[str(target)] = value
+    return value
 
 
 def _failures_file() -> Path:
@@ -184,7 +191,14 @@ def start_app_session(app_version: str | None) -> str:
             _write("work_session_end", {"reason": "crash"}, ids=ids)
         for app_id in open_app:
             _write("app_session_end", {"reason": "crash"}, ids={"app_session_id": app_id})
-        _write("app_session_start", {"write_failures": failures})
+        data = {"write_failures": failures}
+        try:
+            initials = _initials_only(read_settings().get("initials"))
+        except (OSError, ValueError):
+            initials = None
+        if initials:
+            data["clinician_initials"] = initials
+        _write("app_session_start", data)
         return _state["app_session_id"]
 
 
@@ -301,6 +315,9 @@ def record_toggle(name: str, enabled: bool) -> None:
 def start_work_session(case_id: str, reason: str) -> str | None:
     CaseRef.parse(case_id)
     with _lock:
+        # A page load of the Case already being worked is not a new Work session.
+        if reason == "reopen" and _state["case_id"] == case_id and _state["work_session_id"]:
+            return _state["work_session_id"]
         _end_work_session("switch")
         _state.update(
             work_session_id=uuid.uuid4().hex,
@@ -355,6 +372,8 @@ def _open_sessions() -> tuple[list[str], list[dict]]:
 
 def end_app_session() -> None:
     with _lock:
+        if _state["app_session_id"] is None:
+            return
         _end_work_session("quit")
         _write("app_session_end", {"reason": "quit"})
 
@@ -418,7 +437,11 @@ def _bundle_plan(case_id: str) -> list[tuple[Path, str, object]]:
 
 
 def capture_artifacts(case_id: str) -> None:
-    """At job success: copy this Case's constructed artifacts into its Work session folder."""
+    """At job success: copy this Case's constructed artifacts into its Work session folder.
+
+    The copy can take seconds, so it runs outside the writer lock; only the
+    final event is written under it, tagged with the session that was open.
+    """
     with _lock:
         if (
             paths.viewer_only()
@@ -428,26 +451,33 @@ def capture_artifacts(case_id: str) -> None:
             or not _setting_on("keep_trace_artifacts")
         ):
             return
-        try:
-            folder = work_session_dir(_state["work_session_id"]) / "artifacts"
-            rows = []
-            for src, name, copier in _bundle_plan(case_id):
-                dst = folder / name
-                copier(src, dst)
-                raw = dst.read_bytes()
-                rows.append({
-                    "file": name,
-                    "size_bytes": len(raw),
-                    "sha256": hashlib.sha256(raw).hexdigest(),
-                })
-            (folder / "manifest.json").write_text(json.dumps({"files": rows}, indent=1))
-        except Exception:
+        ids = {
+            "work_session_id": _state["work_session_id"],
+            "case_id": _state["case_id"],
+            "series_hash": _state["series_hash"],
+        }
+    try:
+        folder = work_session_dir(ids["work_session_id"]) / "artifacts"
+        rows = []
+        for src, name, copier in _bundle_plan(case_id):
+            dst = folder / name
+            copier(src, dst)
+            raw = dst.read_bytes()
+            rows.append({
+                "file": name,
+                "size_bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+            })
+        (folder / "manifest.json").write_text(json.dumps({"files": rows}, indent=1))
+    except Exception:
+        with _lock:
             _count_failure()
-            return
+        return
+    with _lock:
         _write("artifacts_saved", {
             "file_count": len(rows),
             "total_bytes": sum(r["size_bytes"] for r in rows),
-        })
+        }, ids=ids)
 
 
 # --- report snapshots --------------------------------------------------------
@@ -615,3 +645,11 @@ def try_start_work_session(case_id: str, reason: str) -> None:
 
 def active_case_id() -> str | None:
     return _state["case_id"]
+
+
+def planning(event: str, data: dict, case_id: str) -> None:
+    """Record a planning decision from an API route, through the same field allow-list."""
+    try:
+        emit(event, clean_data(event, data), case_id=case_id)
+    except Exception:
+        pass

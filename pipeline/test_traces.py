@@ -460,3 +460,54 @@ def test_export_with_no_traces_is_an_error_not_an_empty_zip(client, root, downlo
     res = _export(client, downloads)
     assert res.status_code == 404
     assert not list(downloads.glob("*.zip"))
+
+
+def test_graceful_sidecar_shutdown_records_a_clean_quit(root, monkeypatch):
+    _make_case(root, monkeypatch, "local-001", "abc")
+    with TestClient(app, base_url="http://127.0.0.1") as live:
+        live.post("/api/traces/app-session", json={})
+        live.post("/api/traces/work-session", json={"case_id": "local-001", "reason": "reopen"})
+
+    events = _events(root)
+    assert [e["event"] for e in events[-3:]] == ["case_state", "work_session_end", "app_session_end"]
+    assert events[-2]["data"] == {"reason": "quit"} == events[-1]["data"]
+
+    _restart_sidecar()
+    client2 = TestClient(app, base_url="http://127.0.0.1")
+    client2.post("/api/traces/app-session", json={})
+    assert "crash" not in json.dumps(_events(root))
+
+
+def test_reopening_the_case_already_being_worked_keeps_its_work_session(client, root, monkeypatch):
+    _make_case(root, monkeypatch, "local-001", "abc")
+    client.post("/api/traces/app-session", json={})
+    first = client.post(
+        "/api/traces/work-session", json={"case_id": "local-001", "reason": "import"}
+    ).json()["work_session_id"]
+    again = client.post(
+        "/api/traces/work-session", json={"case_id": "local-001", "reason": "reopen"}
+    ).json()["work_session_id"]
+    assert again == first
+    assert [e["event"] for e in _events(root)].count("work_session_start") == 1
+
+    # A reprocess of the same Case is a new run and always starts a new session.
+    third = client.post(
+        "/api/traces/work-session", json={"case_id": "local-001", "reason": "reprocess"}
+    ).json()["work_session_id"]
+    assert third != first
+
+
+def test_app_session_start_records_only_the_clinician_initials(client, root):
+    client.put("/api/settings", json={"initials": "A.B.", "role": "Radiologist Jane Doe"})
+    client.post("/api/traces/app-session", json={})
+    start = _events(root)[-1]
+    assert start["data"]["clinician_initials"] == "A.B."
+    blob = json.dumps(_events(root))
+    assert "Jane" not in blob and "Radiologist" not in blob
+
+
+def test_sidecar_shutdown_without_an_app_session_writes_nothing(root):
+    _restart_sidecar()
+    with TestClient(app, base_url="http://127.0.0.1"):
+        pass
+    assert _events(root) == []

@@ -216,6 +216,7 @@ async def _lifespan(_app: FastAPI):
         yield
     finally:
         terminate_all_jobs()
+        traces.end_app_session()
         close_sidecar_log(log_handler)
 
 
@@ -705,7 +706,9 @@ def api_route_start(case_id: str, body: RouteStartBody):
     clinician = _require_clinician()
     try:
         require_prior_steps(case_id, int(WorkflowStep.ROUTE_START))
-        return set_route_start(case_id, body.node, clinician["clinician"])
+        result = set_route_start(case_id, body.node, clinician["clinician"])
+        traces.planning("route_start_set", {"node": body.node}, case_id)
+        return result
     except WorkflowBlocked as exc:
         raise HTTPException(status_code=409, detail=exc.reason) from exc
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
@@ -736,7 +739,9 @@ def api_route_candidates(case_id: str):
 def api_clear_route_target(case_id: str):
     """Clear the stored RouteTarget; the Lesion auto-pick owns the route again."""
     try:
-        return clear_route_target(case_id)
+        result = clear_route_target(case_id)
+        traces.planning("route_target_cleared", {}, case_id)
+        return result
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_case(exc) from exc
 
@@ -769,6 +774,7 @@ async def api_route_target(case_id: str, request: Request):
             start_realism(case_id)
         except Exception:  # noqa: BLE001 — confirm already succeeded; realism is best-effort
             pass
+    _trace_route_target(case_id, result)
     return result
 
 
@@ -888,10 +894,12 @@ def api_bridges(case_id: str):
 def api_bridge_decision(case_id: str, bridge_id: str, body: BridgeDecisionBody):
     clinician = _require_clinician()
     try:
-        return set_bridge_decision(
+        result = set_bridge_decision(
             case_id, bridge_id, body.decision, body.note,
             clinician["clinician"] if paths.legacy_review() else clinician["initials"],
         )
+        traces.planning("bridge_decision", {"bridge": bridge_id, "decision": body.decision}, case_id)
+        return result
     except (WorkflowBlocked, UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_review(exc) from exc
 
@@ -922,7 +930,7 @@ def api_undo_correction(case_id: str, correction_id: str):
 def api_review_signoff(case_id: str, body: ReviewSignoffBody):
     clinician = _require_clinician()
     try:
-        return apply_review_signoff(
+        result = apply_review_signoff(
             case_id,
             kind=body.kind,
             lobe=body.lobe,
@@ -930,6 +938,8 @@ def api_review_signoff(case_id: str, body: ReviewSignoffBody):
             finding=body.finding,
             clinician=clinician["clinician"],
         )
+        traces.planning("review_signoff", {"state": body.decision}, case_id)
+        return result
     except (WorkflowBlocked, UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_review(exc) from exc
 
@@ -1060,6 +1070,10 @@ async def api_put_lesion(case_id: str, request: Request):
         )
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_case(exc) from exc
+    traces.planning(
+        "lesion_confirmed", {"ras": parsed.ras_mm, "diameter_mm": parsed.diameter_mm}, case_id
+    )
+    _trace_route_target(case_id, result["route_target"])
     return result
 
 
@@ -1067,7 +1081,9 @@ async def api_put_lesion(case_id: str, request: Request):
 def api_delete_lesion(case_id: str):
     clinician = _require_clinician()
     try:
-        return clear_lesion(case_id, clinician["clinician"])
+        result = clear_lesion(case_id, clinician["clinician"])
+        traces.planning("lesion_cleared", {}, case_id)
+        return result
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_case(exc) from exc
 
@@ -1082,13 +1098,20 @@ async def api_add_node(case_id: str, request: Request):
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=_validation_detail(exc)) from exc
     try:
-        return set_node_mark(
+        result = set_node_mark(
             case_id,
             parsed.ras_mm,
             clinician["clinician"],
             parsed.diameter_mm,
             parsed.label,
         )
+        mark = result.get("node_mark") if isinstance(result, dict) else None
+        traces.planning("node_mark_added", {
+            "id": mark.get("id") if isinstance(mark, dict) else None,
+            "ras": parsed.ras_mm,
+            "label": parsed.label,
+        }, case_id)
+        return result
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_case(exc) from exc
 
@@ -1096,7 +1119,9 @@ async def api_add_node(case_id: str, request: Request):
 @app.delete("/api/cases/{case_id}/nodes/{node_id}")
 def api_delete_node(case_id: str, node_id: int):
     try:
-        return clear_node_mark(case_id, node_id)
+        result = clear_node_mark(case_id, node_id)
+        traces.planning("node_mark_deleted", {"id": node_id}, case_id)
+        return result
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_case(exc) from exc
 
@@ -1113,6 +1138,7 @@ def api_route_to_node(case_id: str, node_id: int):
         raise _http_for_case(exc) from exc
     if result is None:
         raise HTTPException(status_code=409, detail="no reachable airway target")
+    _trace_route_target(case_id, result)
     return {"route_target": result}
 
 
@@ -1231,9 +1257,19 @@ def api_delete_candidates(case_id: str):
 def api_confirm_candidate(case_id: str, index: int):
     clinician = _require_clinician()
     try:
-        return confirm_candidate(case_id, index, clinician["clinician"])
+        result = confirm_candidate(case_id, index, clinician["clinician"])
+        traces.planning("candidate_picked", {"index": index}, case_id)
+        return result
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_case(exc) from exc
+
+
+def _trace_route_target(case_id: str, result) -> None:
+    target = result.get("route_target", result) if isinstance(result, dict) else None
+    if isinstance(target, dict):
+        traces.planning("route_target_set", {
+            "ras": target.get("poi_ras_mm"), "gap_mm": target.get("target_gap_mm"),
+        }, case_id)
 
 
 class AppSessionBody(BaseModel):
@@ -1380,7 +1416,7 @@ def api_versions(case_id: str):
 def api_walkthrough(case_id: str, fork_index: int, body: WalkthroughBody):
     clinician = _require_clinician()
     try:
-        return set_walkthrough_decision(
+        result = set_walkthrough_decision(
             case_id,
             fork_index,
             clinician["clinician"],
@@ -1388,6 +1424,10 @@ def api_walkthrough(case_id: str, fork_index: int, body: WalkthroughBody):
             note=body.note,
             return_to=body.return_to,
         )
+        traces.planning(
+            "walkthrough_set", {"fork": fork_index, "value": "confirmed" if body.confirmed else "rejected"}, case_id
+        )
+        return result
     except WorkflowBlocked as exc:
         raise HTTPException(status_code=409, detail=exc.reason) from exc
     except (UnknownCase, FileNotFoundError, ValueError) as exc:

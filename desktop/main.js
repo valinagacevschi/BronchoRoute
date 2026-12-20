@@ -1,3 +1,5 @@
+// Changes: save and record IPC return file sizes for the usage trace.
+// Changes: start the App session after health and export traces to Downloads over IPC.
 // Changes: desktop window opens the editing page, not the read-only viewer (#70).
 // Changes: drop first-launch disclaimer overlay; FileVault note shows on its own.
 // Changes: splash and disclaimer/FileVault overlays follow viewer theme tokens.
@@ -35,6 +37,7 @@ const {
   resolveDataRoot,
   shouldWarnLowRam,
   sidecarOrigin,
+  traceExportResult,
   startPageUrl,
   splitCompleteLines,
   isSaveImageName,
@@ -306,6 +309,41 @@ async function waitForHealth(port, token, timeoutMs) {
   throw new Error("Sidecar did not answer /healthz");
 }
 
+// Trace writes never block or break the app: failures are ignored here.
+async function startAppSession(port, token) {
+  try {
+    await fetch(`${sidecarOrigin(port)}/api/traces/app-session`, {
+      method: "POST",
+      headers: { "X-BronchoRoute-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify({ app_version: app.getVersion() }),
+    });
+  } catch (err) {
+    // The sidecar is local; a missed launch event is not worth a dialog.
+  }
+}
+
+// The renderer never supplies a path. Main resolves Downloads; the sidecar zips.
+function installTraceExport(port, token) {
+  ipcMain.handle("bronchoroute:export-traces", async () => {
+    try {
+      const response = await fetch(`${sidecarOrigin(port)}/api/traces/export`, {
+        method: "POST",
+        headers: { "X-BronchoRoute-Token": token, "Content-Type": "application/json" },
+        body: JSON.stringify({ dest_dir: app.getPath("downloads") }),
+      });
+      let body = null;
+      try {
+        body = await response.json();
+      } catch (err) {
+        body = null;
+      }
+      return traceExportResult(response.status, body);
+    } catch (err) {
+      return traceExportResult(0, null);
+    }
+  });
+}
+
 async function chooseStartUrl(port, token) {
   const origin = sidecarOrigin(port);
   const response = await fetch(`${origin}/api/cases`, {
@@ -503,7 +541,7 @@ async function saveImage(event, payload) {
   } catch (err) {
     throw new Error("Could not save image");
   }
-  return { saved: true };
+  return { saved: true, size: body.byteLength };
 }
 
 function installSaveImage() {
@@ -551,6 +589,7 @@ async function saveReport(event, payload) {
       nodeIntegration: false,
     },
   });
+  let reportSize = null;
   try {
     const maps = payload.maps;
     if (!maps || ![maps.anatomical, maps.topology].every(
@@ -573,12 +612,13 @@ async function saveReport(event, payload) {
     });
     fs.mkdirSync(path.dirname(result.filePath), { recursive: true });
     fs.writeFileSync(result.filePath, pdf);
+    reportSize = pdf.byteLength;
   } catch (err) {
     throw new Error("Could not save report");
   } finally {
     reportWindow.destroy();
   }
-  return { saved: true };
+  return { saved: true, size: reportSize };
 }
 
 function installReport() {
@@ -639,7 +679,7 @@ async function recordStart(event, payload) {
     throw new Error("Could not record video");
   }
   const recordingId = crypto.randomBytes(16).toString("hex");
-  recordings.set(recordingId, { encoder, width, height });
+  recordings.set(recordingId, { encoder, width, height, filePath: result.filePath });
   return { recordingId };
 }
 
@@ -665,7 +705,13 @@ async function recordStop(event, payload) {
   if (!session) throw new Error("Unknown recording");
   recordings.delete(recordingId);
   await session.encoder.finish();
-  return { saved: true };
+  let size = null;
+  try {
+    size = fs.statSync(session.filePath).size;
+  } catch (err) {
+    size = null;
+  }
+  return { saved: true, size };
 }
 
 async function recordCancel(event, payload) {
@@ -815,6 +861,8 @@ async function launch() {
   allowedPort = port;
   installTokenHeader(port, token);
   await waitForHealth(port, token, HEALTH_TIMEOUT_MS);
+  await startAppSession(port, token);
+  installTraceExport(port, token);
   await maybeWarnLowRam(port, token);
   const url = await chooseStartUrl(port, token);
   await mainWindow.loadURL(url);
@@ -901,12 +949,14 @@ function isDirectLaunch() {
   if (require.main === module) {
     return true;
   }
-  const arg = process.argv[1];
-  if (!arg) {
-    return false;
-  }
-  const resolved = path.resolve(arg);
-  return resolved === __dirname || resolved === __filename;
+  // The engine starts the app with its own switches before the app path, so
+  // argv[1] is not always the entry point. Scan the positional arguments.
+  return process.argv.slice(1)
+    .filter((arg) => !arg.startsWith("-"))
+    .some((arg) => {
+      const resolved = path.resolve(arg);
+      return resolved === __dirname || resolved === __filename;
+    });
 }
 
 if (isDirectLaunch()) {

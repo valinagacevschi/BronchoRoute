@@ -30,3 +30,5 @@ The Python sidecar is the only trace writer (`app/traces.py`). Events append to 
 - Patient-derived and generated data must never enter git. See `.gitignore` (`pipeline/data`, `ts_out`, `out`, `models`, `app_state`, `/imports/`, `/examples/`).
 - New behavior needs tests, or a stated reason in the PR.
 - `path_under_root` must resolve the root too, because macOS `/tmp` is a symlink.
+
+End-to-end tests use e2e; read .claude/skills/e2e/SKILL.md before writing or running one.

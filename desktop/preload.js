@@ -1,3 +1,4 @@
+// Changes: expose exportTraces for the Settings Export traces button.
 // Changes: queue Archive IPC until import.js registers onOpenArchive (⌘O race).
 // Changes: expose model-weight status, download, and cancel.
 // Changes: expose Record start, frame, stop, and cancel.
@@ -26,6 +27,9 @@ contextBridge.exposeInMainWorld("bronchoroute", {
   },
   saveImage(payload) {
     return ipcRenderer.invoke("bronchoroute:save-image", payload);
+  },
+  exportTraces() {
+    return ipcRenderer.invoke("bronchoroute:export-traces");
   },
   saveReport(payload) {
     return ipcRenderer.invoke("bronchoroute:save-report", payload);
