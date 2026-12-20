@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "trail": {
+      "command": "trail",
+      "args": [
+        "mcp"
+      ]
+    },
+    "e2e": {
+      "command": "npx",
+      "args": [
+        "e2e",
+        "mcp"
+      ]
+    }
+  }
+}
