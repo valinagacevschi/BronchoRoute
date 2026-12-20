@@ -1,3 +1,4 @@
+# Changes: `/` redirects to the desktop start URL unless viewer-only, so web matches Electron.
 # Changes: usage trace endpoints and hooks for scan, delete, reprocess and snapshots.
 # Changes: read-only axial nodule contour artifact route for the CT panes (#73).
 # Changes: route target accepts generate_realism so the viewer checkbox controls generation (#68).
@@ -40,6 +41,7 @@ import os
 import socket
 import tempfile
 import sys
+from urllib.parse import quote
 import threading
 import tomllib
 from contextlib import asynccontextmanager
@@ -48,7 +50,7 @@ from typing import Any, Literal
 
 import nibabel as nib
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
@@ -1301,13 +1303,13 @@ def api_traces_size():
 
 
 class TraceExportBody(BaseModel):
-    dest_dir: str
+    dest_dir: str | None = None
 
 
 @app.post("/api/traces/export")
 def api_traces_export(body: TraceExportBody):
     try:
-        return traces.export_zip(body.dest_dir)
+        return traces.export_zip(body.dest_dir or str(Path.home() / "Downloads"))
     except traces.ExportRefused as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except traces.NoTraces as exc:
@@ -1523,9 +1525,18 @@ def sponsors_file():
 
 
 @app.get("/")
-def viewer_page():
-    """Main page: left-rail renderer in read-only viewer mode."""
-    return FileResponse(PROTOTYPE / "renderer.template.html")
+def viewer_page(request: Request):
+    """Main page. Viewer-only deployments serve the read-only viewer at `/`.
+    Otherwise `/` redirects to the same URL the desktop app opens, so the web
+    build shows the same editable UI (the viewer mode keys off the path)."""
+    if paths.viewer_only() or request.url.query:
+        return FileResponse(PROTOTYPE / "renderer.template.html")
+    local = next((row["id"] for row in list_cases()
+                  if isinstance(row, dict) and str(row.get("id", "")).startswith("local-")), None)
+    url = "/renderer.template.html"
+    if local:
+        url += f"?case={quote(local, safe='')}&variant=ct-panes&focus=nodule"
+    return RedirectResponse(url, status_code=307)
 
 
 @app.get("/case-web/{case_id}/{name}")

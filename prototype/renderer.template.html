@@ -564,14 +564,14 @@ body.walkthrough-active .walk-sim-label { display: block; }
 }
 #save-image-btn { background: var(--steel); border-color: var(--steel); color: #fff; }
 #save-image-btn:disabled { opacity: .55; cursor: progress; }
-#snapshot-btn, #report-btn {
+#report-btn {
   font: 500 12.5px/1 "IBM Plex Sans Condensed", sans-serif;
   letter-spacing: .03em;
   border: 1px solid var(--steel); border-radius: 6px;
   padding: 7px 10px; background: var(--steel); color: #fff; cursor: pointer;
 }
-#snapshot-btn:disabled, #report-btn:disabled { opacity: .55; cursor: progress; }
-#snapshot-btn[hidden], #report-btn[hidden], #snapshot-list[hidden] { display: none; }
+#report-btn:disabled { opacity: .55; cursor: progress; }
+#report-btn[hidden], #snapshot-list[hidden] { display: none; }
 #snapshot-list { display: flex; gap: 6px; overflow-x: auto; padding: 5px 0; }
 #snapshot-list figure { flex: 0 0 104px; position: relative; margin: 0; }
 #snapshot-list img { width: 104px; height: 62px; object-fit: contain; background: #101419; border-radius: 5px; }
@@ -710,7 +710,6 @@ body.walkthrough-active .walk-sim-label { display: block; }
     <h2>Export</h2>
     <div class="save-image-row">
       <button type="button" id="save-image-btn">Save image</button>
-      <button type="button" id="snapshot-btn" title="Capture the current view (S)" hidden>Add snapshot to PDF</button>
       <button type="button" id="report-btn" hidden>Report (pdf)</button>
       <button type="button" id="record-btn" hidden>Record</button>
       <button type="button" id="record-stop" hidden>Stop</button>
@@ -947,8 +946,8 @@ body.walkthrough-active .walk-sim-label { display: block; }
     <p>The desktop app writes MP4 video at 30 frames per second. A web browser has no MP4 encoder, so
     the app hides the video buttons there. Record still works in a browser for the Endoluminal panel and
     saves WebM.</p>
-    <p>In Endoluminal, release the arrow key to stop. Press <kbd>S</kbd> or click
-    <b>Add snapshot to PDF</b> to keep the current view. Repeat at each position.
+    <p>In Endoluminal, release the arrow key to stop. Press <kbd>S</kbd>
+    to add a snapshot to the PDF and keep the current view. Repeat at each position.
     The thumbnails show capture order. Click × to remove an image. Snapshots stay with the local
     case until removed, including when you change the target.</p>
     <p><b>Report (pdf)</b> combines the case summary, Anatomical 3D, the topology map and
@@ -1120,7 +1119,8 @@ settingsExport.addEventListener("click", async () => {
   settingsExportStatus.textContent = "Exporting…";
   settingsExport.disabled = true;
   try {
-    const result = await window.bronchoroute.exportTraces();
+    const result = await (typeof window.bronchoroute?.exportTraces === "function"
+      ? window.bronchoroute.exportTraces() : exportTracesBrowser());
     settingsExportStatus.textContent = result && result.ok
       ? `Saved to Downloads: ${result.fileName}`
       : (result && result.error) || "Could not write the export file.";
@@ -1135,7 +1135,8 @@ document.getElementById("settings-open").addEventListener("click", async (event)
   event.preventDefault();
   settingsError.textContent = "";
   settingsExportStatus.textContent = "";
-  const canExport = typeof window.bronchoroute?.exportTraces === "function";
+  const canExport = typeof window.bronchoroute?.exportTraces === "function"
+    || await fetch("/api/features").then(r => r.json()).then(f => !f.viewer_only).catch(() => false);
   settingsExport.hidden = !canExport;
   settingsExportWarning.hidden = !canExport;
   settingsSave.disabled = true;
@@ -1473,7 +1474,8 @@ const SERVER_MODE = !!CASE_ID;
 // its own keys: V cycles inside, outside and split, R returns to the start.
 if (SERVER_MODE) {
   VARIANTS.find(v => v.key === "endoluminal").hint =
-    "<kbd>V</kbd> inside / outside / split · <kbd>R</kbd> back to start · <kbd>↑</kbd><kbd>↓</kbd> fly (shift = faster) · drag to orbit";
+    "<kbd>V</kbd> inside / outside / split · <kbd>R</kbd> back to start · " + (VIEWER_MODE ? "" : "<kbd>S</kbd> snapshot to PDF · ") +
+      "<kbd>↑</kbd><kbd>↓</kbd> fly (shift = faster) · drag to orbit";
 }
 const CT_PANES_IDX = VARIANTS.findIndex(v => v.key === "ct-panes");
 let variant = VARIANTS.findIndex(v => v.key === params.get("variant"));
@@ -7759,6 +7761,74 @@ function recordApi() {
   return api;
 }
 
+/** Browser fallback for fly-through, orbit and spin: the desktop bridge pipes
+ * frames to ffmpeg. Without it, paint each frame on a canvas and record it with
+ * MediaRecorder at wall-clock pace (WebM). Same four calls as the bridge. */
+function browserVideoApi() {
+  if (typeof MediaRecorder === "undefined"
+    || typeof HTMLCanvasElement.prototype.captureStream !== "function") return null;
+  const mime = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"]
+    .find((m) => MediaRecorder.isTypeSupported(m));
+  if (!mime) return null;
+  let s = null;
+  const close = (keep) => new Promise((resolve) => {
+    if (!s) return resolve(null);
+    const cur = s;
+    s = null;
+    cur.recorder.onstop = () => {
+      for (const track of cur.recorder.stream.getTracks()) track.stop();
+      const blob = new Blob(cur.chunks, { type: mime });
+      if (keep && blob.size) downloadPngBlob(blob, cur.name);
+      resolve(keep && blob.size ? { saved: true, size: blob.size } : { saved: false });
+    };
+    cur.recorder.stop();
+  });
+  return {
+    async recordStart({ defaultName, width, height }) {
+      if (s) throw new Error("Could not record video");
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const stream = canvas.captureStream(0);
+      const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
+      const chunks = [];
+      recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+      recorder.start(250);
+      s = { canvas, ctx: canvas.getContext("2d"), track: stream.getVideoTracks()[0], recorder, chunks,
+        name: defaultName.replace(/\.mp4$/i, ".webm"), next: 0 };
+      return { recordingId: "browser", saved: true };
+    },
+    async recordFrame({ bytes }) {
+      if (!s) return;
+      const cur = s;
+      const bitmap = await createImageBitmap(new Blob([bytes]));
+      cur.ctx.drawImage(bitmap, 0, 0, cur.canvas.width, cur.canvas.height);
+      bitmap.close();
+      cur.track.requestFrame();
+      // requestFrame stamps frames at real time: hold each one for 1/fps.
+      const wait = cur.next - performance.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      cur.next = Math.max(cur.next, performance.now()) + 1000 / RECORD_FPS;
+    },
+    recordStop() { return close(true); },
+    recordCancel() { return close(false); },
+  };
+}
+
+function videoExportApi() {
+  return recordApi() || browserVideoApi();
+}
+
+/** Browser fallback for Settings, Export traces: the sidecar zips into Downloads. */
+async function exportTracesBrowser() {
+  const res = await fetch("/api/traces/export", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+  });
+  const body = await res.json().catch(() => null);
+  if (res.ok && body && body.file_name) return { ok: true, fileName: body.file_name };
+  return { ok: false, error: body && typeof body.detail === "string" ? body.detail : "Could not write the export file." };
+}
+
 /** Browser fallback: record the Endoluminal iframe without the desktop bridge. */
 function browserRecordAvailable() {
   return endo3dVisible()
@@ -8202,9 +8272,9 @@ function syncFlythroughUi() {
   const gateKey = gate ? `${gate.done}/${gate.total}` : "";
   const tissueProgress = !running ? realismProgressModel() : null;
   const tissueKey = tissueProgress ? realismProgressText(tissueProgress) : "";
-  // Orbit, spin and fly-through all record through the desktop bridge. In a
-  // plain browser they would be dead controls, so hide them.
-  const canVideo = !!recordApi();
+  // Orbit, spin and fly-through use the desktop bridge (MP4) or the browser
+  // MediaRecorder fallback (WebM). Hidden only where neither exists.
+  const canVideo = !!videoExportApi();
   const key = `${view}|${running}|${reason}|${recording}|${gateKey}|${tissueKey}|${canVideo}`;
   if (key === flythroughUiKey) return;
   flythroughUiKey = key;
@@ -8432,14 +8502,14 @@ async function startFlythrough() {
   if (flythroughSession || recordSession) return;
   const blocked = flythroughBlockReason();
   if (blocked || exportViewKey() !== "endoluminal") return;
-  const api = recordApi();
+  const api = videoExportApi();
   const status = document.getElementById("flythrough-status");
   if (!endo3dVisible()) {
     if (status) status.textContent = "Both 3D views are required for fly-through export";
     return;
   }
   if (!api) {
-    if (status) status.textContent = "Video export needs the desktop app";
+    if (status) status.textContent = "This browser cannot export video";
     return;
   }
   const when = new Date();
@@ -8544,14 +8614,14 @@ document.getElementById("save-image-btn").addEventListener("click", () => {
 let reportBusy = false, snapshotBusy = false;
 let snapshotItems = [];
 const reportButton = document.getElementById("report-btn");
-const snapshotButton = document.getElementById("snapshot-btn");
+let snapshotAllowed = false;
 const snapshotList = document.getElementById("snapshot-list");
 const snapshotStatus = document.getElementById("snapshot-status");
 const caseApi = "/api/cases/" + encodeURIComponent(CASE_ID);
 function syncSnapshotControls() {
-  snapshotButton.hidden = !SERVER_MODE || VIEWER_MODE || !endo3dVisible() ||
-    document.getElementById("endo3d-frame").dataset.ready !== "yes";
-  snapshotButton.disabled = reportBusy || snapshotBusy || !!flythroughSession;
+  snapshotAllowed = SERVER_MODE && !VIEWER_MODE && endo3dVisible()
+    && document.getElementById("endo3d-frame").dataset.ready === "yes"
+    && !reportBusy && !snapshotBusy && !flythroughSession;
   reportButton.disabled = reportBusy || snapshotBusy;
   snapshotList.hidden = !snapshotItems.length || !SERVER_MODE;
   snapshotStatus.hidden = !SERVER_MODE || !snapshotStatus.textContent;
@@ -8585,7 +8655,7 @@ async function loadSnapshots() {
   snapshotStatus.textContent = count ? count + (count === 1 ? " snapshot" : " snapshots") + " in report" : "";
 }
 function addReportSnapshot() {
-  if (endo3dVisible() && !snapshotButton.hidden && !snapshotButton.disabled) changeSnapshots(null);
+  if (snapshotAllowed) changeSnapshots(null);
 }
 async function changeSnapshots(removeId) {
   if (VIEWER_MODE || reportBusy || snapshotBusy || !SERVER_MODE) return;
@@ -8615,7 +8685,6 @@ async function changeSnapshots(removeId) {
     if (endo3dVisible()) document.getElementById("endo3d-frame").focus();
   }
 }
-snapshotButton.addEventListener("click", addReportSnapshot);
 if (SERVER_MODE) {
   snapshotBusy = true;
   loadSnapshots().catch(err => { snapshotStatus.textContent = err.message; })
@@ -8897,10 +8966,10 @@ async function startOfflineVideo(kind) {
   if (kind === "orbit" && view !== "anatomical") return;
   if (kind === "spin" && view !== "topology") return;
   if (kind === "flythrough") return startFlythrough();
-  const api = recordApi();
+  const api = videoExportApi();
   const status = document.getElementById("flythrough-status");
   if (!api) {
-    if (status) status.textContent = "Video export needs the desktop app";
+    if (status) status.textContent = "This browser cannot export video";
     return;
   }
   const when = new Date();

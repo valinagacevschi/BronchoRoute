@@ -222,13 +222,13 @@ def test_settings_trace_controls_save_and_show_size(server, tmp_pipeline):
         browser.close()
 
 
-def test_export_button_is_hidden_without_the_desktop_bridge(server):
+def test_export_button_is_visible_in_the_browser_without_the_desktop_bridge(server):
     with _playwright_or_skip()() as playwright:
         browser, page, _errors = _open_viewer(playwright, server)
         page.locator("#settings-open").click()
         page.locator("#settings-dialog").wait_for(state="visible")
-        assert page.locator("#settings-export-traces").is_hidden()
-        assert page.locator("#settings-export-warning").is_hidden()
+        assert page.locator("#settings-export-traces").is_visible()
+        assert page.locator("#settings-export-warning").is_visible()
         browser.close()
 
 

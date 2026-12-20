@@ -882,3 +882,33 @@ def test_flythrough_offline_render_cancel_and_encode(server):
             "green",
         )
         browser.close()
+
+
+def test_flythrough_exports_webm_in_a_plain_browser(server):
+    """Without the desktop bridge the button records through MediaRecorder."""
+    sync_playwright = _playwright_or_skip()
+    base, _case_path, _tmp = server
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport=VIEWPORT, accept_downloads=True)
+        page.set_default_timeout(240_000)
+        page.goto(
+            f"{base}/renderer.template.html?case=local-001&allow_review=1&debug=1&variant=endoluminal",
+            wait_until="domcontentloaded",
+        )
+        page.wait_for_function(
+            """() => window.__p2_debug && window.AIRWAY
+              && document.getElementById('c').clientWidth > 100""",
+        )
+        page.evaluate("() => window.__p2_debug.setVariant(1)")
+        page.wait_for_function(
+            """() => document.getElementById('flythrough-btn')
+              && !document.getElementById('flythrough-btn').hidden
+              && !document.getElementById('flythrough-btn').disabled""",
+        )
+        with page.expect_download(timeout=240_000) as info:
+            page.locator("#flythrough-btn").click()
+        download = info.value
+        assert download.suggested_filename.endswith(".webm")
+        assert Path(download.path()).stat().st_size > 1000
+        browser.close()

@@ -89,11 +89,11 @@ def test_fly_waits_for_all_fork_textures(server):
             timeout=15_000,
         )
         assert button.is_enabled()
+        page.evaluate("""() => { window.__recordStarted = false;
+          window.bronchoroute = { recordStart: async () => { window.__recordStarted = true; return { saved: false }; },
+            recordFrame: async () => {}, recordStop: async () => ({}), recordCancel: async () => {} }; }""")
         button.click()
-        page.wait_for_function(
-            """() => document.getElementById('flythrough-status').textContent
-              === 'Video export needs the desktop app'""",
-        )
+        page.wait_for_function("() => window.__recordStarted === true")
         browser.close()
 
 

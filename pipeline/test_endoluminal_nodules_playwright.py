@@ -819,10 +819,10 @@ def test_report_maps_and_ordered_snapshots(server, tmp_path):
         try:
             page.goto(f"{server}/renderer.template.html?case=local-001&allow_review=1"
                       "&debug=1&variant=endoluminal")
-            page.wait_for_function("() => window.__p2_debug && !document.querySelector('#snapshot-btn').hidden")
+            page.wait_for_function("() => window.__p2_debug && document.getElementById('endo3d-frame').dataset.ready === 'yes'")
             frame = next(f for f in page.frames if "endoluminal.html" in f.url)
             frame.wait_for_function("() => window.__endoDebug?.routeLength() > 0")
-            page.locator("#snapshot-btn").click()
+            page.keyboard.press("s")
             page.wait_for_function("() => document.querySelectorAll('#snapshot-list img').length === 1")
             page.keyboard.down("ArrowUp")
             try:
@@ -833,9 +833,9 @@ def test_report_maps_and_ordered_snapshots(server, tmp_path):
             page.wait_for_function("() => document.querySelectorAll('#snapshot-list img').length === 2")
             page.keyboard.press("v")
             frame.wait_for_function("() => window.__endoDebug.viewMode() === 'inside'")
-            page.locator("#snapshot-btn").click()
+            page.keyboard.press("s")
             page.wait_for_function("() => document.querySelectorAll('#snapshot-list img').length === 3")
-            page.locator("#snapshot-btn").click()
+            page.keyboard.press("s")
             page.wait_for_function("() => document.querySelectorAll('#snapshot-list img').length === 4")
             page.locator("#snapshot-list button").last.click()
             page.wait_for_function("() => document.querySelectorAll('#snapshot-list img').length === 3")
