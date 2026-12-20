@@ -4,14 +4,15 @@ import { electron } from '@e2e-dev/electron';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 
 export default {
-  // The endpoint serves the model id over the OpenAI chat API; pass apiKey when it needs one.
+  // The endpoint serves the model id over the OpenAI chat API.
+  // E2E_MODEL_URL, E2E_MODEL and LLM_API_KEY override the local defaults.
   agents: {
     default: {
       model: createOpenAICompatible({
         name: 'openai-compatible',
-        baseURL: 'http://127.0.0.1:11434/v1',
-        // apiKey: process.env.LLM_API_KEY,
-      }).chatModel('gpt-6-luna'),
+        baseURL: process.env.E2E_MODEL_URL ?? 'http://127.0.0.1:11434/v1',
+        apiKey: process.env.LLM_API_KEY,
+      }).chatModel(process.env.E2E_MODEL ?? 'gpt-6-luna'),
       system: 'You are a thorough QA agent. Verify every outcome.',
     },
   },
