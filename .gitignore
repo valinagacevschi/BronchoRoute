@@ -41,3 +41,8 @@ node_modules/
 .e2e/ctrf.json
 .e2e/logs/
 .e2e/videos/
+
+# Agent tool config and skills stay local.
+.agents/
+.claude/
+.codex/

@@ -59,5 +59,3 @@ this repo goes in `.trail/learnings/`: commit it with the change, so your
 teammates' agent starts from it. Run `trail check` before you commit or open
 a PR: it flags a change that goes against a learning.
 <!-- trail:end -->
-
-End-to-end tests use e2e; read .agents/skills/e2e/SKILL.md before writing or running one.
