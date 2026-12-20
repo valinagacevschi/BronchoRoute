@@ -41,6 +41,7 @@ const {
   isPngBytes,
   resolveSaveImageBaseDir,
   saveImageDefaultPath,
+  isCaseId,
   isSaveReportName,
   saveReportDefaultPath,
   isSaveVideoName,
@@ -515,7 +516,7 @@ async function saveReport(event, payload) {
   }
   const caseId = payload && payload.caseId;
   const defaultName = payload && payload.defaultName;
-  if (typeof caseId !== "string" || !/^local-\d{3,}$/.test(caseId)) {
+  if (!isCaseId(caseId)) {
     throw new Error("Invalid report case");
   }
   if (!isSaveReportName(defaultName)) {

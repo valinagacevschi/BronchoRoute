@@ -290,6 +290,12 @@ function saveImageDefaultPath(baseDir, defaultName) {
   return path.join(baseDir, "BronchoRoute", defaultName);
 }
 
+const CASE_ID_RE = /^local-\d{3,}$/;
+
+function isCaseId(value) {
+  return typeof value === "string" && CASE_ID_RE.test(value);
+}
+
 const SAVE_REPORT_NAME_RE = /^local-\d{3,}_report_\d{8}-\d{4}\.pdf$/;
 
 function isSaveReportName(name) {
@@ -417,6 +423,7 @@ module.exports = {
   isPngBytes,
   resolveSaveImageBaseDir,
   saveImageDefaultPath,
+  isCaseId,
   isSaveReportName,
   saveReportDefaultPath,
   JPEG_SIGNATURE,
