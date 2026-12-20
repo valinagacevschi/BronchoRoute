@@ -33,4 +33,4 @@ The Python sidecar is the only trace writer (`app/traces.py`). Events append to 
 - New behavior needs tests, or a stated reason in the PR.
 - `path_under_root` must resolve the root too, because macOS `/tmp` is a symlink.
 
-End-to-end tests use e2e; read .claude/skills/e2e/SKILL.md before writing or running one.
+End-to-end tests use e2e; run `npx e2e guide writing-tests` before writing or running one. `E2E_MODEL_URL`, `E2E_MODEL` and `LLM_API_KEY` set the agent model.
