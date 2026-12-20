@@ -1,4 +1,4 @@
-# Changes: full_image reads one stored snapshot for the usage trace.
+# Changes: appendix and report flag captures taken on an earlier route.
 """Ordered, case-local captures for the live report. Frozen reports stay immutable."""
 from __future__ import annotations
 
@@ -110,7 +110,29 @@ def overview(ref: CaseRef, maps: dict[str, str]) -> str:
     )
 
 
-def appendix(ref: CaseRef) -> str:
+def _earlier_route(item: dict, route: dict | None) -> bool:
+    """True when a capture was not taken on the report's current route."""
+    if route is None:
+        return False
+    if not route.get("present") or route.get("stale") or route.get("length") is None:
+        return True
+    return abs(item["length"] - float(route["length"])) > 0.5
+
+
+def earlier_route_warning(ref: CaseRef, route: dict) -> str:
+    """One warning line naming captures (1-based) from an earlier route; empty if none."""
+    numbers = [n for n, item in enumerate(snapshots(ref), 1) if _earlier_route(item, route)]
+    if not numbers:
+        return ""
+    label = "Snapshot" if len(numbers) == 1 else "Snapshots"
+    return (
+        f'<p class="warn"><b>{label} {", ".join(map(str, numbers))}</b> '
+        'came from an earlier route and '
+        f'{"is" if len(numbers) == 1 else "are"} not part of the current plan.</p>'
+    )
+
+
+def appendix(ref: CaseRef, route: dict | None = None) -> str:
     items = snapshots(ref, full=True)
     pages = []
     for start in range(0, len(items), 2):
@@ -118,6 +140,8 @@ def appendix(ref: CaseRef) -> str:
         for index, item in enumerate(items[start:start + 2], start + 1):
             view = {"inside": "Inside", "outside": "Outside", "split": "Inside and outside"}[item["view"]]
             appearance = " · simulated mucosa" if item["simulated"] else ""
+            if _earlier_route(item, route):
+                appearance += " · captured on an earlier route"
             figures.append(
                 f'<figure><img src="{item["image"]}" alt="Snapshot {index}">'
                 f'<figcaption><b>{index:02d} &nbsp; {view}</b>{appearance} · '

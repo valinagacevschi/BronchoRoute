@@ -1,4 +1,4 @@
-# Changes: trace artifacts, snapshots and export live in trace_*.py modules.
+# Changes: write_case_state is public; view_mode event; note, node and route fields.
 # Changes: new; single writer for local usage traces (issue #5).
 """Usage traces: the sidecar is the only writer.
 
@@ -48,10 +48,12 @@ CLIENT_EVENTS: dict[str, frozenset[str]] = {
         "lesion_confirmed": ("ras", "diameter_mm"),
         "lesion_cleared": (),
         "candidate_picked": ("index",),
-        "node_mark_added": ("id", "ras", "label"),
-        "node_mark_changed": ("id", "ras", "label"),
+        "node_mark_added": ("id", "ras", "label", "diameter_mm", "source"),
+        "node_mark_changed": ("id", "ras", "label", "diameter_mm", "source"),
         "node_mark_deleted": ("id",),
-        "route_target_set": ("ras", "gap_mm"),
+        "route_target_set": (
+            "ras", "gap_mm", "route_length_mm", "generation", "poi_kind", "target_inside_airway",
+        ),
         "route_target_cleared": (),
         "route_start_set": ("ras", "node"),
         "walkthrough_set": ("fork", "value"),
@@ -60,7 +62,8 @@ CLIENT_EVENTS: dict[str, frozenset[str]] = {
         "image_saved": ("file_name", "view", "size_bytes"),
         "video_recorded": ("file_name", "view", "size_bytes"),
         "report_saved": ("file_name", "size_bytes"),
-        "note": ("text", "panel", "position"),
+        "note": ("text", "panel", "position", "station", "length"),
+        "view_mode": ("view",),
         "app_error": ("kind",),
     }.items()
 }
@@ -278,7 +281,8 @@ def work_session_dir(work_session_id: str) -> Path:
     return traces_dir() / "work" / work_session_id
 
 
-def _write_case_state() -> None:
+def write_case_state() -> None:
+    """Write case_state.json and its event for the active Work session. Caller holds LOCK."""
     try:
         raw = json.dumps(case_state(STATE["case_id"]), indent=1).encode()
         folder = work_session_dir(STATE["work_session_id"])
@@ -297,7 +301,7 @@ def _write_case_state() -> None:
 def _end_work_session(reason: str) -> None:
     if STATE["work_session_id"] is not None:
         if not paths.viewer_only() and recording_enabled():
-            _write_case_state()
+            write_case_state()
         write_event("work_session_end", {"reason": reason})
         STATE.update(work_session_id=None, case_id=None, series_hash=None)
 

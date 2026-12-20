@@ -287,3 +287,83 @@ def test_opening_a_case_starts_a_reopen_work_session_once(server, tmp_pipeline):
         assert starts and starts[-1]["data"]["reason"] == "reopen"
         assert len({s["work_session_id"] for s in starts}) == len(starts)
         browser.close()
+
+
+def _named(root, name):
+    return [e for e in _events(root) if e["event"] == name]
+
+
+def _wait_for_count(root, name, count, seconds=5):
+    for _ in range(int(seconds * 10)):
+        if len(_named(root, name)) >= count:
+            break
+        time.sleep(0.1)
+    return _named(root, name)
+
+
+def _open_endoluminal(page):
+    page.evaluate("window.setVariant(1)")
+    page.wait_for_function(
+        "() => document.getElementById('endo3d-frame').dataset.ready === 'yes'", timeout=60_000
+    )
+    return page.frame_locator("#endo3d-frame").locator("body")
+
+
+def test_variant_defaults_are_not_overlay_toggles_but_the_e_key_is(server, tmp_pipeline):
+    _put_settings(server, {"record_traces": True})
+    with _playwright_or_skip()() as playwright:
+        browser, page, errors = _open_viewer(playwright, server)
+        page.evaluate("window.setVariant(0)")
+        time.sleep(1)
+        before = len(_named(tmp_pipeline, "overlay_toggle"))
+        # Panels 3 and 1 default the estimated airway off, 0 and 2 default it on.
+        for panel in (3, 0, 3, 2):
+            page.evaluate(f"window.setVariant({panel})")
+        time.sleep(1)
+        assert len(_named(tmp_pipeline, "overlay_toggle")) == before
+        page.keyboard.press("e")
+        toggles = _wait_for_count(tmp_pipeline, "overlay_toggle", before + 1)
+        assert len(toggles) == before + 1
+        assert toggles[-1]["data"]["overlay"] == "estimated_airway"
+        assert not errors, errors
+        browser.close()
+
+
+def test_endoluminal_view_change_is_traced_once_and_idle_posts_no_motion(server, tmp_pipeline):
+    _put_settings(server, {"record_traces": True})
+    with _playwright_or_skip()() as playwright:
+        browser, page, errors = _open_viewer(playwright, server)
+        frame = _open_endoluminal(page)
+        time.sleep(1.5)
+        views = len(_named(tmp_pipeline, "view_mode"))
+        frame.press("v")
+        found = _wait_for_count(tmp_pipeline, "view_mode", views + 1)
+        assert len(found) == views + 1
+        assert found[-1]["data"]["view"] in {"inside", "outside", "split"}
+        moves = len(_named(tmp_pipeline, "route_position"))
+        time.sleep(2)
+        assert len(_named(tmp_pipeline, "route_position")) <= moves + 1, "idle must not storm"
+        assert len(_named(tmp_pipeline, "view_mode")) == views + 1
+        assert not errors, errors
+        browser.close()
+
+
+def test_note_carries_position_and_endoluminal_station(server, tmp_pipeline):
+    _put_settings(server, {"record_traces": True})
+    with _playwright_or_skip()() as playwright:
+        browser, page, errors = _open_viewer(playwright, server)
+        frame = _open_endoluminal(page)
+        page.wait_for_function("() => window.SharedPos && window.SharedPos.get()", timeout=30_000)
+        time.sleep(0.5)
+        before = len(_notes(tmp_pipeline))
+        frame.press("n")
+        page.locator("#note-dialog").wait_for(state="visible", timeout=10_000)
+        page.locator("#note-text").fill("where am I")
+        page.keyboard.press("Control+Enter")
+        notes = _wait_for_count(tmp_pipeline, "note", before + 1)
+        data = notes[-1]["data"]
+        assert len(data["position"]) == 3 and all(isinstance(v, (int, float)) for v in data["position"])
+        assert data["panel"] == "endoluminal"
+        assert 0 <= data["station"] <= data["length"]
+        assert not errors, errors
+        browser.close()

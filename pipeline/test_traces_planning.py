@@ -53,9 +53,13 @@ def test_node_mark_and_route_decisions_are_traced(client, harness, fake_home):
 
     root = harness["root"]
     added = _named(root, "node_mark_added")[0]
-    assert added["data"] == {"id": 1, "ras": ras, "label": "Station 11R"}
+    assert added["data"] == {
+        "id": 1, "ras": ras, "label": "Station 11R", "diameter_mm": 10.0, "source": "manual",
+    }
     assert added["work_session_id"] == work and added["case_id"] == "local-001"
-    assert _named(root, "route_target_set")
+    target = _named(root, "route_target_set")[0]["data"]
+    assert target["poi_kind"].startswith("node:")
+    assert {"route_length_mm", "generation", "target_inside_airway"} <= set(target)
     assert _named(root, "node_mark_deleted")[0]["data"] == {"id": 1}
 
 
@@ -91,3 +95,36 @@ def test_planning_events_hold_no_clinician_name_and_need_a_work_session(client, 
     assert _add_node(client, ras, label="x").status_code in {200, 422}
     blob = json.dumps(_events(harness["root"]))
     assert "Jane" not in blob and "Radiologist" not in blob
+
+
+def test_new_event_fields_survive_clean_data():
+    from app import traces
+
+    row = {"id": 1, "ras": [1, 2, 3], "label": "x", "diameter_mm": 8.0, "source": "manual", "junk": 1}
+    assert "junk" not in traces.clean_data("node_mark_added", row)
+    assert traces.clean_data("node_mark_changed", row)["source"] == "manual"
+    target = {
+        "ras": [1, 2, 3], "gap_mm": 0.5, "route_length_mm": 80.0, "generation": 4,
+        "poi_kind": "lesion", "target_inside_airway": True,
+    }
+    assert traces.clean_data("route_target_set", target) == target
+    note = {"text": "t", "panel": "endo", "position": [1, 2, 3], "station": 1.5, "length": 80.0}
+    assert traces.clean_data("note", note) == note
+    assert traces.clean_data("view_mode", {"view": "split", "x": 1}) == {"view": "split"}
+
+
+def test_payload_auto_pick_traces_one_route_target_set(client, harness, fake_home):
+    _set_clinician(client)
+    _seed_through_step(client, harness, 6)
+    _work(client)
+    ras = _lesion_ras(harness)
+    assert client.put("/api/cases/local-001/lesion", json={"ras_mm": ras, "diameter_mm": 9.0}).status_code == 200
+    root = harness["root"]
+    assert len(_named(root, "route_target_set")) == 1
+    assert client.delete("/api/cases/local-001/route-target").status_code == 200
+
+    assert client.get("/api/cases/local-001/payload").status_code == 200
+    picked = _named(root, "route_target_set")
+    assert len(picked) == 2 and "route_length_mm" in picked[1]["data"]
+    assert client.get("/api/cases/local-001/payload").status_code == 200
+    assert len(_named(root, "route_target_set")) == 2

@@ -356,6 +356,7 @@
     let split = false; // inside and outside side by side
     let splitNeedsFit = false; // fit the outside half when it appears or navigation starts
     let viewMode = "outside"; // inside | outside | split
+let lastPostedView = viewMode; // the parent hears about changes only
     const routeGroup = new THREE.Group(), miniRoute = new THREE.Group();
     const nodeGroup = new THREE.Group();
     world.add(routeGroup, nodeGroup); mini.add(miniRoute);
@@ -609,6 +610,10 @@
       if (mode !== 'inside' && mode !== 'outside' && mode !== 'split') return;
       if (mode !== 'outside' && !route) mode = 'outside';
       viewMode = mode;
+      if (mode !== lastPostedView) {
+        lastPostedView = mode;
+        parent.postMessage({ type: "endo3d-view", view: mode }, location.origin);
+      }
       refreshWallControl();
       inside = mode === 'inside';
       split = mode === 'split';
@@ -939,6 +944,8 @@ airway ${w.toFixed(1)} mm wide`;
         parent.postMessage({
           type: "endo3d-position",
           pos: [c.x, c.y, c.z],
+          station: progress,
+          length: route.length,
           center: sceneInfo.center_mm || [0, 0, 0],
           gen: lookup(route.gen, progress),
           radius: lookup(route.radius, progress),

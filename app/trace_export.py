@@ -1,4 +1,4 @@
-# Changes: new; size and zip export split out of traces.py.
+# Changes: mid-session export writes the active Work session case state first.
 """Trace folder size and the zip export written to Downloads."""
 
 from __future__ import annotations
@@ -61,6 +61,12 @@ def export_zip() -> dict:
                 handle = (downloads / name).open("xb")
             except FileExistsError:
                 number += 1
+        if (
+            not paths.viewer_only()
+            and traces.recording_enabled()
+            and traces.STATE["work_session_id"] is not None
+        ):
+            traces.write_case_state()
         traces.write_event("trace_export", {"file_name": name})
         manifest = _manifest()
         with handle, zipfile.ZipFile(handle, "w", zipfile.ZIP_DEFLATED) as archive:

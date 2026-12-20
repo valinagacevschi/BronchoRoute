@@ -447,6 +447,27 @@ def test_export_works_with_recording_off_and_adds_no_event(client, root, downloa
     assert len(_events(root)) == before
 
 
+def test_mid_session_export_writes_case_state_before_the_export_event(
+    client, root, downloads, monkeypatch
+):
+    import zipfile
+
+    _make_case(root, monkeypatch, "local-001", "abc")
+    client.post("/api/traces/app-session", json={})
+    work = client.post(
+        "/api/traces/work-session", json={"case_id": "local-001", "reason": "import"}
+    ).json()["work_session_id"]
+    client.post("/api/traces/events", json={"event": "panel_switch", "data": {"panel": "ct"}})
+
+    name = _export(client).json()["file_name"]
+    archive = zipfile.ZipFile(downloads / name)
+    assert f"traces/work/{work}/case_state.json" in archive.namelist()
+    names = [e["event"] for e in _events(root)]
+    assert names.index("case_state") < names.index("trace_export")
+    assert "work_session_end" not in names
+    assert json.loads(archive.read("manifest.json"))["event_counts"]["case_state"] == 1
+
+
 def test_export_with_no_traces_is_an_error_not_an_empty_zip(client, root, downloads):
     res = _export(client)
     assert res.status_code == 404
