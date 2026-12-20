@@ -513,3 +513,17 @@ def test_job_conflict_across_cases(client, harness, monkeypatch):
         released.set()
         jobs.reset_jobs_for_tests()
     assert not registry.exists()
+
+
+def test_root_redirects_to_editable_ui_unless_viewer_only(client, monkeypatch):
+    monkeypatch.delenv("LUNGNAV_VIEWER_ONLY", raising=False)
+    res = client.get("/", follow_redirects=False)
+    assert res.status_code == 307
+    assert res.headers["location"].startswith("/renderer.template.html")
+    monkeypatch.setenv("LUNGNAV_VIEWER_ONLY", "1")
+    assert client.get("/", follow_redirects=False).status_code == 200
+
+
+def test_root_with_a_query_still_serves_the_viewer(client, monkeypatch):
+    monkeypatch.delenv("LUNGNAV_VIEWER_ONLY", raising=False)
+    assert client.get("/?case=local-001", follow_redirects=False).status_code == 200

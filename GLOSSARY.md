@@ -63,3 +63,13 @@ _Avoid_: estimated, bridged gap
 **Estimated airway**:
 An extension of up to 15 mm beyond the last CT-seen airway tip, inferred from the paired pulmonary artery; shown but never part of a route.
 _Avoid_: interpolated, predicted, synthetic airway
+
+## Usage traces
+
+**App session**:
+One launch of the app, from start to quit; the unit that groups recorded activity by sitting.
+_Avoid_: session, run
+
+**Work session**:
+One Case being worked: it starts when a new Series is confirmed for import, a Case is reopened from the Case Library, or a Case is reprocessed, and ends when the user switches Case, deletes the Case, or quits.
+_Avoid_: session, review

@@ -1,3 +1,4 @@
+// Changes: Settings Export traces goes through the sidecar, not IPC.
 // Changes: queue Archive IPC until import.js registers onOpenArchive (⌘O race).
 // Changes: expose model-weight status, download, and cancel.
 // Changes: expose Record start, frame, stop, and cancel.

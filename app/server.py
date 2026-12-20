@@ -1,3 +1,6 @@
+# Changes: usage-trace routes live in trace_routes.py; planning events use traces.traced.
+# Changes: `/` redirects to the desktop start URL unless viewer-only, so web matches Electron.
+# Changes: usage trace endpoints and hooks for scan, delete, reprocess and snapshots.
 # Changes: read-only axial nodule contour artifact route for the CT panes (#73).
 # Changes: route target accepts generate_realism so the viewer checkbox controls generation (#68).
 # Changes: route depth PNG endpoint before the RGB route so kf-N.depth.png resolves (#66).
@@ -39,6 +42,7 @@ import os
 import socket
 import tempfile
 import sys
+from urllib.parse import quote
 import threading
 import tomllib
 from contextlib import asynccontextmanager
@@ -47,7 +51,7 @@ from typing import Any, Literal
 
 import nibabel as nib
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
@@ -90,11 +94,14 @@ from app.jobs import (
     close_sidecar_log,
     latest_job,
     register_segment_artifacts,
+    job_in_progress,
     start_segment_job,
     terminate_all_jobs,
 )
 from app.masks import MasksUnavailable, build_masks_crop, read_masks_bytes
 from app.models_dl import router as models_router
+from app import traces
+from app.trace_routes import router as trace_router
 from app.settings import (
     DEFAULT_CT_VIEW,
     ClinicianNotSet,
@@ -213,6 +220,7 @@ async def _lifespan(_app: FastAPI):
         yield
     finally:
         terminate_all_jobs()
+        traces.end_app_session()
         close_sidecar_log(log_handler)
 
 
@@ -220,6 +228,7 @@ app = FastAPI(title="BronchoRoute", docs_url=None, redoc_url=None, lifespan=_lif
 app.add_middleware(_DeployGuards)
 app.add_middleware(_PrototypeNoCache)
 app.include_router(models_router)
+app.include_router(trace_router)
 
 
 class ClinicianBody(BaseModel):
@@ -502,9 +511,16 @@ def api_library():
     return list_library()
 
 
+def _end_trace_session(case_id: str) -> None:
+    """A delete ends the Work session, unless a job still runs on the Case."""
+    if not job_in_progress():
+        traces.end_work_session_for(case_id, "delete")
+
+
 @app.delete("/api/library")
 def api_library_delete():
     try:
+        _end_trace_session(traces.active_case_id() or "")
         return delete_library()
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -513,6 +529,7 @@ def api_library_delete():
 @app.delete("/api/cases/{case_id}")
 def api_case_delete(case_id: str):
     try:
+        _end_trace_session(case_id)
         return delete_case(case_id)
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -527,6 +544,8 @@ def api_reprocess(case_id: str):
         ref = CaseRef.parse(case_id)
         if ref.kind != "local":
             raise UnknownCase(f"unknown case: {case_id}")
+        if not job_in_progress():
+            traces.try_start_work_session(case_id, "reprocess")
         return start_segment_job(case_id, clinician["clinician"], reprocess=True)
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -545,7 +564,14 @@ def api_workflow(case_id: str):
 @app.post("/api/imports/scan")
 def api_import_scan(body: ImportScanBody):
     try:
-        return scan_series(body.path)
+        result = scan_series(body.path)
+        unreadable = result.get("unreadable_files")
+        traces.emit("scan", {
+            "series_count": len(result.get("series", [])),
+            "study_count": len(result.get("studies", [])),
+            "unreadable_files": len(unreadable) if isinstance(unreadable, list) else unreadable,
+        })
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -685,6 +711,7 @@ def api_job_latest(case_id: str):
 
 
 @app.put("/api/cases/{case_id}/route-start")
+@traces.traced("route_start_set", lambda r, body, **_: {"node": body.node})
 def api_route_start(case_id: str, body: RouteStartBody):
     clinician = _require_clinician()
     try:
@@ -717,6 +744,7 @@ def api_route_candidates(case_id: str):
 
 
 @app.delete("/api/cases/{case_id}/route-target")
+@traces.traced("route_target_cleared")
 def api_clear_route_target(case_id: str):
     """Clear the stored RouteTarget; the Lesion auto-pick owns the route again."""
     try:
@@ -753,6 +781,7 @@ async def api_route_target(case_id: str, request: Request):
             start_realism(case_id)
         except Exception:  # noqa: BLE001 — confirm already succeeded; realism is best-effort
             pass
+    _trace_route_target(case_id, result)
     return result
 
 
@@ -869,6 +898,7 @@ def api_bridges(case_id: str):
 
 
 @app.put("/api/cases/{case_id}/bridges/{bridge_id}")
+@traces.traced("bridge_decision", lambda r, bridge_id, body, **_: {"bridge": bridge_id, "decision": body.decision})
 def api_bridge_decision(case_id: str, bridge_id: str, body: BridgeDecisionBody):
     clinician = _require_clinician()
     try:
@@ -1044,10 +1074,15 @@ async def api_put_lesion(case_id: str, request: Request):
         )
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_case(exc) from exc
+    traces.planning(
+        "lesion_confirmed", {"ras": parsed.ras_mm, "diameter_mm": parsed.diameter_mm}, case_id
+    )
+    _trace_route_target(case_id, result["route_target"])
     return result
 
 
 @app.delete("/api/cases/{case_id}/lesion")
+@traces.traced("lesion_cleared")
 def api_delete_lesion(case_id: str):
     clinician = _require_clinician()
     try:
@@ -1066,18 +1101,26 @@ async def api_add_node(case_id: str, request: Request):
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=_validation_detail(exc)) from exc
     try:
-        return set_node_mark(
+        result = set_node_mark(
             case_id,
             parsed.ras_mm,
             clinician["clinician"],
             parsed.diameter_mm,
             parsed.label,
         )
+        mark = result.get("node_mark") if isinstance(result, dict) else None
+        traces.planning("node_mark_added", {
+            "id": mark.get("id") if isinstance(mark, dict) else None,
+            "ras": parsed.ras_mm,
+            "label": parsed.label,
+        }, case_id)
+        return result
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_case(exc) from exc
 
 
 @app.delete("/api/cases/{case_id}/nodes/{node_id}")
+@traces.traced("node_mark_deleted", lambda r, node_id, **_: {"id": node_id})
 def api_delete_node(case_id: str, node_id: int):
     try:
         return clear_node_mark(case_id, node_id)
@@ -1097,6 +1140,7 @@ def api_route_to_node(case_id: str, node_id: int):
         raise _http_for_case(exc) from exc
     if result is None:
         raise HTTPException(status_code=409, detail="no reachable airway target")
+    _trace_route_target(case_id, result)
     return {"route_target": result}
 
 
@@ -1112,16 +1156,22 @@ def api_snapshots(case_id: str):
 @app.post("/api/cases/{case_id}/snapshots", status_code=201)
 def api_add_snapshot(case_id: str, body: report_snapshots.Capture):
     try:
-        return {"id": report_snapshots.append(CaseRef.parse(case_id), body)}
+        ref = CaseRef.parse(case_id)
+        number = report_snapshots.append(ref, body)
     except (UnknownCase, ValueError) as exc:
         raise _http_for_case(exc) from exc
+    traces.snapshot_added(case_id, number, report_snapshots.full_image(ref, number), body)
+    return {"id": number}
 
 
 @app.delete("/api/cases/{case_id}/snapshots/{number}")
 def api_remove_snapshot(case_id: str, number: int):
     try:
-        if not report_snapshots.remove(CaseRef.parse(case_id), number):
+        ref = CaseRef.parse(case_id)
+        image = report_snapshots.full_image(ref, number)
+        if not report_snapshots.remove(ref, number):
             raise HTTPException(status_code=404, detail="Snapshot not found")
+        traces.snapshot_removed(case_id, number, image)
         return {"removed": number}
     except UnknownCase as exc:
         raise _http_for_case(exc) from exc
@@ -1206,12 +1256,21 @@ def api_delete_candidates(case_id: str):
 
 
 @app.post("/api/cases/{case_id}/candidates/{index}/confirm")
+@traces.traced("candidate_picked", lambda r, index, **_: {"index": index})
 def api_confirm_candidate(case_id: str, index: int):
     clinician = _require_clinician()
     try:
         return confirm_candidate(case_id, index, clinician["clinician"])
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
         raise _http_for_case(exc) from exc
+
+
+def _trace_route_target(case_id: str, result) -> None:
+    target = result.get("route_target", result) if isinstance(result, dict) else None
+    if isinstance(target, dict):
+        traces.planning("route_target_set", {
+            "ras": target.get("poi_ras_mm"), "gap_mm": target.get("target_gap_mm"),
+        }, case_id)
 
 
 @app.get("/api/settings")
@@ -1222,7 +1281,7 @@ def api_get_settings():
 @app.put("/api/settings")
 async def api_put_settings(request: Request):
     try:
-        return put_settings(await request.json())
+        return traces.save_settings(await request.json(), put_settings)
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1278,7 +1337,7 @@ def api_versions(case_id: str):
 def api_walkthrough(case_id: str, fork_index: int, body: WalkthroughBody):
     clinician = _require_clinician()
     try:
-        return set_walkthrough_decision(
+        result = set_walkthrough_decision(
             case_id,
             fork_index,
             clinician["clinician"],
@@ -1286,6 +1345,10 @@ def api_walkthrough(case_id: str, fork_index: int, body: WalkthroughBody):
             note=body.note,
             return_to=body.return_to,
         )
+        traces.planning(
+            "walkthrough_set", {"fork": fork_index, "value": "confirmed" if body.confirmed else "rejected"}, case_id
+        )
+        return result
     except WorkflowBlocked as exc:
         raise HTTPException(status_code=409, detail=exc.reason) from exc
     except (UnknownCase, FileNotFoundError, ValueError) as exc:
@@ -1381,9 +1444,18 @@ def sponsors_file():
 
 
 @app.get("/")
-def viewer_page():
-    """Main page: left-rail renderer in read-only viewer mode."""
-    return FileResponse(PROTOTYPE / "renderer.template.html")
+def viewer_page(request: Request):
+    """Main page. Viewer-only deployments serve the read-only viewer at `/`.
+    Otherwise `/` redirects to the same URL the desktop app opens, so the web
+    build shows the same editable UI (the viewer mode keys off the path)."""
+    if paths.viewer_only() or request.url.query:
+        return FileResponse(PROTOTYPE / "renderer.template.html")
+    local = next((row["id"] for row in list_cases()
+                  if isinstance(row, dict) and str(row.get("id", "")).startswith("local-")), None)
+    url = "/renderer.template.html"
+    if local:
+        url += f"?case={quote(local, safe='')}&variant=ct-panes&focus=nodule"
+    return RedirectResponse(url, status_code=307)
 
 
 @app.get("/case-web/{case_id}/{name}")

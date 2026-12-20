@@ -882,3 +882,38 @@ def test_flythrough_offline_render_cancel_and_encode(server):
             "green",
         )
         browser.close()
+
+
+def test_browser_video_api_downloads_a_webm_without_the_desktop_bridge(server):
+    """The bridge-shaped MediaRecorder fallback turns frames into one WebM download."""
+    sync_playwright = _playwright_or_skip()
+    base, _case_path, _tmp = server
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport=VIEWPORT, accept_downloads=True)
+        page.goto(
+            f"{base}/renderer.template.html?case=local-001&allow_review=1&debug=1&variant=endoluminal",
+            wait_until="domcontentloaded",
+        )
+        page.wait_for_function("() => window.__p2_debug && window.__p2_debug.browserVideoApi")
+        with page.expect_download(timeout=60_000) as info:
+            page.evaluate(
+                """async () => {
+                  const api = window.__p2_debug.browserVideoApi();
+                  await api.recordStart({ defaultName: 'case_endoluminal.mp4', width: 320, height: 180 });
+                  const canvas = document.createElement('canvas');
+                  canvas.width = 320; canvas.height = 180;
+                  const ctx = canvas.getContext('2d');
+                  for (let i = 0; i < 12; i++) {
+                    ctx.fillStyle = `hsl(${i * 30} 80% 50%)`;
+                    ctx.fillRect(0, 0, 320, 180);
+                    const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg'));
+                    await api.recordFrame({ bytes: new Uint8Array(await blob.arrayBuffer()) });
+                  }
+                  return await api.recordStop();
+                }"""
+            )
+        download = info.value
+        assert download.suggested_filename == "case_endoluminal.webm"
+        assert Path(download.path()).stat().st_size > 500
+        browser.close()

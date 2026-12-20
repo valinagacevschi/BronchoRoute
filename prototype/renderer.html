@@ -1,3 +1,4 @@
+<!-- Changes: N note dialog, Settings trace controls, and usage-trace events. -->
 <!-- Changes: Reset case returns to the post-processing state, panel 1, first nodule picked. -->
 <!-- Changes: RouteTarget is auto-picked; candidate cards, point picking, and realism controls removed. -->
 <!-- Changes: shared ? help button and help sheet on every screen (#71). -->
@@ -515,6 +516,26 @@ body.walkthrough-active .walk-sim-label { display: block; }
 }
 .about-close:focus-visible { outline: 2px solid var(--steel); outline-offset: 2px; }
 #settings-form { display: grid; gap: 14px; margin-top: 16px; font-size: 14px; }
+.settings-note { margin: 0; font-size: 12.5px; color: var(--muted); }
+.settings-actions { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; }
+.settings-actions .about-close { margin-top: 0; }
+.settings-actions > span { display: inline-flex; gap: 8px; }
+#note-dialog {
+  border: 1px solid var(--edge); border-radius: 8px;
+  background: var(--surface); color: var(--ink); box-shadow: var(--shadow);
+  width: min(28rem, calc(100vw - 32px)); padding: 18px 20px 16px;
+}
+#note-dialog::backdrop { background: rgba(12, 18, 22, .45); }
+#note-dialog h2 {
+  margin: 0; font-family: "IBM Plex Sans Condensed", sans-serif;
+  font-weight: 600; font-size: 22px;
+}
+#note-form { display: grid; gap: 12px; margin-top: 14px; font-size: 14px; }
+#note-text {
+  width: 100%; box-sizing: border-box; padding: 8px; font: inherit;
+  border: 1px solid var(--edge); border-radius: 5px; background: var(--ground); color: var(--ink);
+}
+#note-off { margin: 0; font-weight: 600; }
 #settings-form label { display: grid; gap: 5px; }
 #settings-form input[type="text"] {
   padding: 8px; border: 1px solid var(--edge); border-radius: 5px;
@@ -543,14 +564,14 @@ body.walkthrough-active .walk-sim-label { display: block; }
 }
 #save-image-btn { background: var(--steel); border-color: var(--steel); color: #fff; }
 #save-image-btn:disabled { opacity: .55; cursor: progress; }
-#snapshot-btn, #report-btn {
+#report-btn {
   font: 500 12.5px/1 "IBM Plex Sans Condensed", sans-serif;
   letter-spacing: .03em;
   border: 1px solid var(--steel); border-radius: 6px;
   padding: 7px 10px; background: var(--steel); color: #fff; cursor: pointer;
 }
-#snapshot-btn:disabled, #report-btn:disabled { opacity: .55; cursor: progress; }
-#snapshot-btn[hidden], #report-btn[hidden], #snapshot-list[hidden] { display: none; }
+#report-btn:disabled { opacity: .55; cursor: progress; }
+#report-btn[hidden], #snapshot-list[hidden] { display: none; }
 #snapshot-list { display: flex; gap: 6px; overflow-x: auto; padding: 5px 0; }
 #snapshot-list figure { flex: 0 0 104px; position: relative; margin: 0; }
 #snapshot-list img { width: 104px; height: 62px; object-fit: contain; background: #101419; border-radius: 5px; }
@@ -689,7 +710,6 @@ body.walkthrough-active .walk-sim-label { display: block; }
     <h2>Export</h2>
     <div class="save-image-row">
       <button type="button" id="save-image-btn">Save image</button>
-      <button type="button" id="snapshot-btn" title="Capture the current view (S)" hidden>Add snapshot to PDF</button>
       <button type="button" id="report-btn" hidden>Report (pdf)</button>
       <button type="button" id="record-btn" hidden>Record</button>
       <button type="button" id="record-stop" hidden>Stop</button>
@@ -768,6 +788,9 @@ body.walkthrough-active .walk-sim-label { display: block; }
       <input type="text" id="settings-role" maxlength="40" autocomplete="off" aria-describedby="settings-error">
     </label>
     <label class="settings-toggle"><input type="checkbox" id="settings-updates">Check for updates at launch</label>
+    <label class="settings-toggle"><input type="checkbox" id="settings-traces">Record usage traces</label>
+    <label class="settings-toggle"><input type="checkbox" id="settings-trace-artifacts">Keep 3D artifacts with traces</label>
+    <p id="settings-traces-size" class="settings-note">Traces size: —</p>
     <section id="realism-model-row" hidden aria-label="Realistic fork views">
       <div class="realism-head">
         <strong>Realistic fork views</strong>
@@ -786,9 +809,31 @@ body.walkthrough-active .walk-sim-label { display: block; }
       </div>
     </section>
     <p id="settings-error" role="alert"></p>
-    <div>
-      <button type="submit" class="about-close" id="settings-save">Save</button>
-      <button type="button" class="about-close" id="settings-cancel">Cancel</button>
+    <p id="settings-export-warning" class="settings-note" hidden>Traces and 3D artifacts can contain identifying information. Check them before you share an export.</p>
+    <p id="settings-export-status" class="settings-note" role="status" aria-live="polite"></p>
+    <div class="settings-actions">
+      <span>
+        <button type="submit" class="about-close" id="settings-save">Save</button>
+        <button type="button" class="about-close" id="settings-cancel">Cancel</button>
+      </span>
+      <button type="button" class="about-close" id="settings-export-traces" hidden>Export traces</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="note-dialog" aria-labelledby="note-title">
+  <h2 id="note-title">Note</h2>
+  <form id="note-form" novalidate>
+    <p id="note-off" role="status" hidden>Traces are off</p>
+    <label for="note-text">Add a note to the trace
+      <textarea id="note-text" rows="5" maxlength="5000"></textarea>
+    </label>
+    <p class="settings-note">Cmd/Ctrl+Enter saves. Esc cancels. Empty notes are discarded.</p>
+    <div class="settings-actions">
+      <span>
+        <button type="submit" class="about-close" id="note-save">Save</button>
+        <button type="button" class="about-close" id="note-cancel">Cancel</button>
+      </span>
     </div>
   </form>
 </dialog>
@@ -901,8 +946,8 @@ body.walkthrough-active .walk-sim-label { display: block; }
     <p>The desktop app writes MP4 video at 30 frames per second. A web browser has no MP4 encoder, so
     the app hides the video buttons there. Record still works in a browser for the Endoluminal panel and
     saves WebM.</p>
-    <p>In Endoluminal, release the arrow key to stop. Press <kbd>S</kbd> or click
-    <b>Add snapshot to PDF</b> to keep the current view. Repeat at each position.
+    <p>In Endoluminal, release the arrow key to stop. Press <kbd>S</kbd>
+    to add a snapshot to the PDF and keep the current view. Repeat at each position.
     The thumbnails show capture order. Click × to remove an image. Snapshots stay with the local
     case until removed, including when you change the target.</p>
     <p><b>Report (pdf)</b> combines the case summary, Anatomical 3D, the topology map and
@@ -946,6 +991,15 @@ body.walkthrough-active .walk-sim-label { display: block; }
     <p>The desktop app opens the edit page /renderer.template.html. It shows the Additional nodules list and the other edit controls.
     <!-- desktop/lib.js:150-155; desktop/main.js:742-743 --></p>
   </section>
+  <section class="help-section" aria-labelledby="help-traces">
+    <h2 id="help-traces">Usage traces and notes</h2>
+    <p>The app records usage traces on this computer. They stay here unless you export them.
+    Press <kbd>N</kbd> in any panel to add a note to the trace. <kbd>Cmd</kbd> or <kbd>Ctrl</kbd> with <kbd>Enter</kbd>
+    saves the note. <kbd>Esc</kbd> cancels it. Empty notes are discarded.</p>
+    <p>Settings has a switch for recording and a switch for keeping 3D artifacts with the traces.
+    Export traces writes a zip file to Downloads.
+    Check the export for identifying information before you share it.</p>
+  </section>
 </template>
 
 <link rel="stylesheet" href="/import.css">
@@ -971,6 +1025,9 @@ window.AIRWAY = {"case":"1","source":"AeroPath 1","root":0,"origin_mm":[4.026,15
 // Embedded airway-data script still works; otherwise fetch payload for ?case=.
 // GET / (top-level) = read-only viewer mode; /workflow iframe = full edit.
 
+const featuresReady = fetch("/api/features").then(res => res.json()).catch(() => ({
+  legacy_review: false, viewer_only: false,
+}));
 const VIEWER_MODE = window.self === window.top
   && (location.pathname === "/" || location.pathname === "");
 window.__VIEWER_MODE__ = VIEWER_MODE;
@@ -1042,11 +1099,62 @@ const settingsRole = document.getElementById("settings-role");
 const settingsUpdates = document.getElementById("settings-updates");
 const settingsError = document.getElementById("settings-error");
 const settingsSave = document.getElementById("settings-save");
+const settingsTraces = document.getElementById("settings-traces");
+const settingsTraceArtifacts = document.getElementById("settings-trace-artifacts");
+const settingsTracesSize = document.getElementById("settings-traces-size");
+const settingsExport = document.getElementById("settings-export-traces");
+const settingsExportWarning = document.getElementById("settings-export-warning");
+const settingsExportStatus = document.getElementById("settings-export-status");
+function formatTraceBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+async function refreshTracesSize() {
+  try {
+    const response = await fetch("/api/traces/size");
+    if (!response.ok) throw new Error("size");
+    const data = await response.json();
+    settingsTracesSize.textContent = `Traces size: ${formatTraceBytes(data.bytes)}`;
+  } catch (_) {
+    settingsTracesSize.textContent = "Traces size: unknown";
+  }
+}
+/** Settings, Export traces: the sidecar zips into Downloads. Show a file name or a fixed message, never server text. */
+async function exportTraces() {
+  const res = await fetch("/api/traces/export", { method: "POST" });
+  const body = await res.json().catch(() => null);
+  if (res.ok && body && /^bronchoroute-traces-[\d-]+\.zip$/.test(body.file_name)) {
+    return { ok: true, fileName: body.file_name };
+  }
+  return { ok: false, error: res.status === 404 ? "No traces recorded yet." : "Could not write the export file." };
+}
+settingsExport.addEventListener("click", async () => {
+  settingsExportStatus.textContent = "Exporting…";
+  settingsExport.disabled = true;
+  try {
+    const result = await exportTraces();
+    settingsExportStatus.textContent = result && result.ok
+      ? `Saved to Downloads: ${result.fileName}`
+      : (result && result.error) || "Could not write the export file.";
+  } catch (_) {
+    settingsExportStatus.textContent = "Could not write the export file.";
+  } finally {
+    settingsExport.disabled = false;
+    refreshTracesSize();
+  }
+});
 document.getElementById("settings-open").addEventListener("click", async (event) => {
   event.preventDefault();
   settingsError.textContent = "";
+  settingsExportStatus.textContent = "";
+  const canExport = !(await featuresReady).viewer_only;
+  settingsExport.hidden = !canExport;
+  settingsExportWarning.hidden = !canExport;
   settingsSave.disabled = true;
   settingsDialog.showModal();
+  refreshTracesSize();
   try {
     const response = await fetch("/api/settings");
     if (!response.ok) throw new Error("Could not load Settings.");
@@ -1054,6 +1162,8 @@ document.getElementById("settings-open").addEventListener("click", async (event)
     settingsInitials.value = data.initials;
     settingsRole.value = data.role;
     settingsUpdates.checked = data.updates_enabled;
+    settingsTraces.checked = data.record_traces !== false;
+    settingsTraceArtifacts.checked = data.keep_trace_artifacts !== false;
     settingsSave.disabled = false;
   } catch (error) {
     settingsError.textContent = error.message;
@@ -1082,6 +1192,8 @@ document.getElementById("settings-form").addEventListener("submit", async (event
         initials: settingsInitials.value,
         role: settingsRole.value,
         updates_enabled: settingsUpdates.checked,
+        record_traces: settingsTraces.checked,
+        keep_trace_artifacts: settingsTraceArtifacts.checked,
       }),
     });
     if (!response.ok) {
@@ -1214,10 +1326,96 @@ function reviewWarningLines(A) {
 window.reviewWarningLines = reviewWarningLines;
 
 ensureAirway().then(async (A) => {
-const features = await fetch("/api/features").then(res => res.json()).catch(() => ({
-  legacy_review: false, viewer_only: false,
-}));
+const features = await featuresReady;
 await loadCtPanesScript().catch(err => console.warn(err));
+// Usage traces: the sidecar owns the writer. Failures never reach the user.
+function traceEvent(event, data = {}) {
+  if (features.viewer_only) return;
+  fetch("/api/traces/events", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event, data }),
+    keepalive: true,
+  }).catch(() => {});
+}
+window.traceEvent = traceEvent;
+// Continuous input becomes one event after 500 ms of quiet: first state, last state, count.
+const traceBursts = new Map();
+function traceContinuous(event, state) {
+  let burst = traceBursts.get(event);
+  if (!burst) {
+    burst = { start: state, end: state, count: 0, timer: null };
+    traceBursts.set(event, burst);
+  }
+  burst.end = state;
+  burst.count += 1;
+  clearTimeout(burst.timer);
+  burst.timer = setTimeout(() => {
+    traceBursts.delete(event);
+    traceEvent(event, { start: burst.start, end: burst.end, count: burst.count });
+  }, 500);
+}
+if (SERVER_MODE_FOR_TRACES()) {
+  fetch("/api/traces/work-session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ case_id: new URLSearchParams(location.search).get("case"), reason: "reopen" }),
+  }).catch(() => {});
+}
+function SERVER_MODE_FOR_TRACES() {
+  return window.self === window.top && !features.viewer_only
+    && !!new URLSearchParams(location.search).get("case");
+}
+
+const noteDialog = document.getElementById("note-dialog");
+const noteText = document.getElementById("note-text");
+const noteOff = document.getElementById("note-off");
+const noteSave = document.getElementById("note-save");
+async function openNoteDialog() {
+  if (document.querySelector("dialog[open]")) return;
+  noteText.value = "";
+  noteText.disabled = true;
+  noteSave.disabled = true;
+  noteOff.hidden = true;
+  noteDialog.showModal();
+  let recording = true;
+  try {
+    const response = await fetch("/api/settings");
+    if (response.ok) recording = (await response.json()).record_traces !== false;
+  } catch (_) { /* keep the box usable */ }
+  noteOff.hidden = recording;
+  noteText.disabled = !recording;
+  noteSave.disabled = !recording;
+  if (recording) noteText.focus();
+}
+function closeNote() {
+  if (noteDialog.contains(document.activeElement)) document.activeElement.blur();
+  noteDialog.close();
+}
+function saveNote() {
+  const text = noteText.value;
+  closeNote();
+  if (!text.trim()) return;
+  traceEvent("note", { text, panel: VARIANTS[variant] ? VARIANTS[variant].key : null });
+}
+document.getElementById("note-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  saveNote();
+});
+document.getElementById("note-cancel").addEventListener("click", closeNote);
+noteDialog.addEventListener("cancel", () => {
+  if (noteDialog.contains(document.activeElement)) document.activeElement.blur();
+});
+// A closed dialog can keep focus on its hidden textarea, which would swallow the next N.
+noteDialog.addEventListener("close", () => {
+  if (noteDialog.contains(document.activeElement)) document.activeElement.blur();
+});
+noteText.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    event.preventDefault();
+    if (!noteSave.disabled) saveNote();
+  }
+});
 document.getElementById("r-source").textContent = A.source || "unknown";
 const reviewPanel = document.getElementById("review-warnings");
 const reviewList = document.getElementById("review-warnings-list");
@@ -1287,7 +1485,8 @@ const SERVER_MODE = !!CASE_ID;
 // its own keys: V cycles inside, outside and split, R returns to the start.
 if (SERVER_MODE) {
   VARIANTS.find(v => v.key === "endoluminal").hint =
-    "<kbd>V</kbd> inside / outside / split · <kbd>R</kbd> back to start · <kbd>↑</kbd><kbd>↓</kbd> fly (shift = faster) · drag to orbit";
+    "<kbd>V</kbd> inside / outside / split · <kbd>R</kbd> back to start · " + (VIEWER_MODE ? "" : "<kbd>S</kbd> snapshot to PDF · ") +
+      "<kbd>↑</kbd><kbd>↓</kbd> fly (shift = faster) · drag to orbit";
 }
 const CT_PANES_IDX = VARIANTS.findIndex(v => v.key === "ct-panes");
 let variant = VARIANTS.findIndex(v => v.key === params.get("variant"));
@@ -1787,6 +1986,7 @@ function syncBasis() {
 function applyPreset(name, { resetPan = true } = {}) {
   const key = PRESET_ANGLES[name] ? name : "radiologist";
   const angles = PRESET_ANGLES[key];
+  if (cam.preset !== key) traceEvent("preset_change", { preset: key });
   cam.preset = key;
   cam.yaw = angles.yaw;
   cam.pitch = angles.pitch;
@@ -1920,6 +2120,7 @@ let topologyEstimatedDrawn = 0;
 let topologyEstimatedLabels = 0;
 let estimatedDefaultVariant = null;
 function setShowEstimatedAirway(on) {
+  if (showEstimatedAirway !== !!on) traceEvent("overlay_toggle", { overlay: "estimated_airway", on: !!on });
   showEstimatedAirway = !!on;
   const key = document.getElementById("view-e-key");
   if (key) {
@@ -1932,6 +2133,9 @@ function setShowEstimatedAirway(on) {
 }
 
 function setShowDistanceMap(on) {
+  if (showDistanceMap !== (!!on && !!activeTargetRas())) {
+    traceEvent("overlay_toggle", { overlay: "distance_map", on: !!on });
+  }
   showDistanceMap = !!on && !!activeTargetRas();
   const key = document.getElementById("view-d-key");
   if (key) {
@@ -5744,6 +5948,7 @@ function moveSharedAlongRoute(deltaMm) {
   if (!A) return;
   const current = SharedPos.get();
   if (!current) return;
+  traceContinuous("route_position", current.map(v => Math.round(v * 10) / 10));
   const origin = A.origin_mm || [0, 0, 0];
   const rel = [current[0] - origin[0], current[1] - origin[1], current[2] - origin[2]];
   // Prefer the shared scene trail, so arrow keys in both panels move along
@@ -5874,6 +6079,10 @@ window.addEventListener("message", (ev) => {
     }
     return;
   }
+  if (fromEndo && data.type === "endo3d-note") {
+    openNoteDialog();
+    return;
+  }
   if (fromEndo && data.type === "endo3d-add-snapshot") {
     addReportSnapshot();
     return;
@@ -5959,6 +6168,11 @@ addEventListener("keydown", e => {
   if (document.querySelector("dialog[open]")) return;
   const tag = (e.target.tagName || "").toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable) return;
+  if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    if (!e.repeat) openNoteDialog();
+    return;
+  }
   if (variant === 1 && e.key.toLowerCase() === "s" && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault();
     if (!e.repeat) addReportSnapshot();
@@ -6071,6 +6285,7 @@ addEventListener("keydown", e => {
   }
   if (e.key === " " && endoKeys) {
     fly.playing = !fly.playing;
+    traceEvent(fly.playing ? "fly_play" : "fly_pause", {});
     fly.pausedFork = null;
     fly.pauseUntil = null;
     e.preventDefault();
@@ -6308,7 +6523,10 @@ async function ensureCtPanes() {
 }
 
 function setVariant(i) {
-  if (variant !== i) setTopoRotation(0);
+  if (variant !== i) {
+    setTopoRotation(0);
+    traceEvent("panel_switch", { panel: VARIANTS[i].key });
+  }
   variant = i;
   if (i !== 2) document.getElementById("shared-marker-topology").style.display = "none";
   if (i !== 0) document.getElementById("shared-marker-3d").style.display = "none";
@@ -7554,6 +7772,70 @@ function recordApi() {
   return api;
 }
 
+/** A canvas whose painted frames MediaRecorder records; requestFrame stamps them at real time. */
+function openCanvasRecorder({ width, height }) {
+  const mime = BROWSER_RECORD_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
+  if (!mime) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const stream = canvas.captureStream(0);
+  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
+  const chunks = [];
+  recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+  return { canvas, paint: canvas.getContext("2d"), track: stream.getVideoTracks()[0], recorder, mime, chunks };
+}
+
+/** Browser fallback for fly-through, orbit and spin: the desktop bridge pipes
+ * frames to ffmpeg. Without it, paint each frame on a canvas and record it with
+ * MediaRecorder at wall-clock pace (WebM). Same four calls as the bridge. */
+function browserVideoApi() {
+  if (typeof MediaRecorder === "undefined"
+    || typeof HTMLCanvasElement.prototype.captureStream !== "function") return null;
+  if (!BROWSER_RECORD_TYPES.some((type) => MediaRecorder.isTypeSupported(type))) return null;
+  let s = null;
+  const close = (keep) => new Promise((resolve) => {
+    if (!s) return resolve(null);
+    const cur = s;
+    s = null;
+    cur.recorder.onstop = () => {
+      for (const track of cur.recorder.stream.getTracks()) track.stop();
+      const blob = new Blob(cur.chunks, { type: cur.mime });
+      if (keep && blob.size) downloadPngBlob(blob, cur.name);
+      resolve(keep && blob.size ? { saved: true, size: blob.size } : { saved: false });
+    };
+    cur.recorder.stop();
+  });
+  return {
+    async recordStart({ defaultName, width, height }) {
+      if (s) throw new Error("Could not record video");
+      const rec = openCanvasRecorder({ width, height });
+      rec.recorder.start(250);
+      s = { ...rec, name: defaultName.replace(/\.mp4$/i, ".webm"), next: 0 };
+      return { recordingId: "browser", saved: true };
+    },
+    async recordFrame({ bytes }) {
+      if (!s) return;
+      const cur = s;
+      const bitmap = await createImageBitmap(new Blob([bytes]));
+      cur.paint.drawImage(bitmap, 0, 0, cur.canvas.width, cur.canvas.height);
+      bitmap.close();
+      cur.track.requestFrame();
+      // requestFrame stamps frames at real time: hold each one for 1/fps.
+      const wait = cur.next - performance.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      cur.next = Math.max(cur.next, performance.now()) + 1000 / RECORD_FPS;
+    },
+    recordStop() { return close(true); },
+    recordCancel() { return close(false); },
+  };
+}
+
+function videoExportApi() {
+  return recordApi() || browserVideoApi();
+}
+
+
 /** Browser fallback: record the Endoluminal iframe without the desktop bridge. */
 function browserRecordAvailable() {
   return endo3dVisible()
@@ -7624,7 +7906,7 @@ async function finishRecording(reason) {
         await api.recordCancel({ recordingId: session.id });
         if (session.error && !session.statusSet) showRecordStatus(recordErrorText(session.error));
       } else {
-        await api.recordStop({ recordingId: session.id });
+        traceVideoSaved(await api.recordStop({ recordingId: session.id }), session.name, session.view);
       }
     }
   } catch (err) {
@@ -7638,10 +7920,17 @@ async function finishRecording(reason) {
   }
 }
 
+function traceVideoSaved(result, fileName, view) {
+  if (result && result.saved) {
+    traceEvent("video_recorded", { file_name: fileName, view, size_bytes: result.size });
+  }
+}
+
 function startEndo3dRecording(api, started, size) {
   const frame = document.getElementById("endo3d-frame");
   const session = {
     id: started.recordingId,
+    name: started.fileName,
     view: "endoluminal",
     sent: 0,
     error: null,
@@ -7698,27 +7987,15 @@ const BROWSER_RECORD_TYPES = [
 function startBrowserRecording(name) {
   const size = recordSize();
   const frame = document.getElementById("endo3d-frame");
-  const mime = BROWSER_RECORD_TYPES.find(type => MediaRecorder.isTypeSupported(type));
-  if (!mime || !frame || !frame.contentWindow) {
+  const rec = openCanvasRecorder(size);
+  if (!rec || !frame || !frame.contentWindow) {
     showRecordStatus("This browser cannot record video");
     setRecordUi("idle");
     return;
   }
-  const canvas = document.createElement("canvas");
-  canvas.width = size.width;
-  canvas.height = size.height;
-  const paint = canvas.getContext("2d");
-  const stream = canvas.captureStream(0);
-  const recorder = new MediaRecorder(stream, {
-    mimeType: mime,
-    videoBitsPerSecond: 8_000_000,
-  });
-  const chunks = [];
+  const { paint, recorder, mime, chunks } = rec;
   const session = { view: "endoluminal", sent: 0, recorder, mime, chunks, name,
-    stopping: false, onMessage: null, track: stream.getVideoTracks()[0] };
-  recorder.ondataavailable = (ev) => {
-    if (ev.data && ev.data.size) chunks.push(ev.data);
-  };
+    stopping: false, onMessage: null, track: rec.track };
   recorder.onstop = () => {
     for (const track of recorder.stream.getTracks()) track.stop();
     removeEventListener("message", session.onMessage);
@@ -7808,7 +8085,7 @@ async function startRecording() {
     return;
   }
   if (endo3dVisible()) {
-    startEndo3dRecording(api, started, size);
+    startEndo3dRecording(api, { ...started, fileName: name }, size);
     return;
   }
   const source = createVideoFrameSource({
@@ -7820,6 +8097,7 @@ async function startRecording() {
   });
   const session = {
     id: started.recordingId,
+    name,
     view,
     sent: 0,
     error: null,
@@ -7989,9 +8267,9 @@ function syncFlythroughUi() {
   const gateKey = gate ? `${gate.done}/${gate.total}` : "";
   const tissueProgress = !running ? realismProgressModel() : null;
   const tissueKey = tissueProgress ? realismProgressText(tissueProgress) : "";
-  // Orbit, spin and fly-through all record through the desktop bridge. In a
-  // plain browser they would be dead controls, so hide them.
-  const canVideo = !!recordApi();
+  // Orbit, spin and fly-through use the desktop bridge (MP4) or the browser
+  // MediaRecorder fallback (WebM). Hidden only where neither exists.
+  const canVideo = !!videoExportApi();
   const key = `${view}|${running}|${reason}|${recording}|${gateKey}|${tissueKey}|${canVideo}`;
   if (key === flythroughUiKey) return;
   flythroughUiKey = key;
@@ -8073,7 +8351,7 @@ function endo3dRequest(payload, resultType, timeoutMs = 20000) {
     frame.contentWindow.postMessage({ ...payload, id }, location.origin);
     setTimeout(() => {
       removeEventListener("message", onMessage);
-      reject(new Error("Timed out rendering the 3D view"));
+      reject(new Error("Timed out rendering the 3D view (" + payload.type + ")"));
     }, timeoutMs);
   });
 }
@@ -8219,14 +8497,14 @@ async function startFlythrough() {
   if (flythroughSession || recordSession) return;
   const blocked = flythroughBlockReason();
   if (blocked || exportViewKey() !== "endoluminal") return;
-  const api = recordApi();
+  const api = videoExportApi();
   const status = document.getElementById("flythrough-status");
   if (!endo3dVisible()) {
     if (status) status.textContent = "Both 3D views are required for fly-through export";
     return;
   }
   if (!api) {
-    if (status) status.textContent = "Video export needs the desktop app";
+    if (status) status.textContent = "This browser cannot export video";
     return;
   }
   const when = new Date();
@@ -8274,9 +8552,10 @@ async function startFlythrough() {
     if (controller.signal.aborted || sent < 1) {
       await api.recordCancel({ recordingId: started.recordingId });
     } else {
-      await api.recordStop({ recordingId: started.recordingId });
+      traceVideoSaved(await api.recordStop({ recordingId: started.recordingId }), name, VARIANTS[variant].key);
     }
   } catch (err) {
+    console.error(err);
     try { await api.recordCancel({ recordingId: started.recordingId }); } catch (ignore) { /* already closed */ }
     if (status) status.textContent = recordErrorText(err);
   } finally {
@@ -8304,7 +8583,11 @@ document.getElementById("save-image-btn").addEventListener("click", () => {
     btn.disabled = true;
     exportStill(options).then((blob) => blob.arrayBuffer()).then((buf) => (
       window.bronchoroute.saveImage({ defaultName: name, bytes: new Uint8Array(buf) })
-    )).catch((err) => {
+    )).then((saved) => {
+      if (saved && saved.saved) {
+        traceEvent("image_saved", { file_name: name, view: VARIANTS[variant].key, size_bytes: saved.size });
+      }
+    }).catch((err) => {
       console.error(err);
     }).finally(() => {
       saveImageBusy = false;
@@ -8327,14 +8610,14 @@ document.getElementById("save-image-btn").addEventListener("click", () => {
 let reportBusy = false, snapshotBusy = false;
 let snapshotItems = [];
 const reportButton = document.getElementById("report-btn");
-const snapshotButton = document.getElementById("snapshot-btn");
+let snapshotAllowed = false;
 const snapshotList = document.getElementById("snapshot-list");
 const snapshotStatus = document.getElementById("snapshot-status");
 const caseApi = "/api/cases/" + encodeURIComponent(CASE_ID);
 function syncSnapshotControls() {
-  snapshotButton.hidden = !SERVER_MODE || VIEWER_MODE || !endo3dVisible() ||
-    document.getElementById("endo3d-frame").dataset.ready !== "yes";
-  snapshotButton.disabled = reportBusy || snapshotBusy || !!flythroughSession;
+  snapshotAllowed = SERVER_MODE && !VIEWER_MODE && endo3dVisible()
+    && document.getElementById("endo3d-frame").dataset.ready === "yes"
+    && !reportBusy && !snapshotBusy && !flythroughSession;
   reportButton.disabled = reportBusy || snapshotBusy;
   snapshotList.hidden = !snapshotItems.length || !SERVER_MODE;
   snapshotStatus.hidden = !SERVER_MODE || !snapshotStatus.textContent;
@@ -8368,7 +8651,7 @@ async function loadSnapshots() {
   snapshotStatus.textContent = count ? count + (count === 1 ? " snapshot" : " snapshots") + " in report" : "";
 }
 function addReportSnapshot() {
-  if (endo3dVisible() && !snapshotButton.hidden && !snapshotButton.disabled) changeSnapshots(null);
+  if (snapshotAllowed) changeSnapshots(null);
 }
 async function changeSnapshots(removeId) {
   if (VIEWER_MODE || reportBusy || snapshotBusy || !SERVER_MODE) return;
@@ -8398,7 +8681,6 @@ async function changeSnapshots(removeId) {
     if (endo3dVisible()) document.getElementById("endo3d-frame").focus();
   }
 }
-snapshotButton.addEventListener("click", addReportSnapshot);
 if (SERVER_MODE) {
   snapshotBusy = true;
   loadSnapshots().catch(err => { snapshotStatus.textContent = err.message; })
@@ -8447,10 +8729,12 @@ reportButton.addEventListener("click", async () => {
     await ensureSceneTrail();
     const maps = reportMaps();
     if (typeof window.bronchoroute?.saveReport === "function") {
+      const reportName = exportReportFileName(new Date());
       const result = await window.bronchoroute.saveReport({
-        caseId: CASE_ID, defaultName: exportReportFileName(new Date()), maps,
+        caseId: CASE_ID, defaultName: reportName, maps,
       });
       status.textContent = result?.saved ? "Report saved." : "";
+      if (result?.saved) traceEvent("report_saved", { file_name: reportName, size_bytes: result.size });
     } else {
       const form = document.createElement("form");
       form.method = "POST"; form.action = caseApi + "/report";
@@ -8678,10 +8962,10 @@ async function startOfflineVideo(kind) {
   if (kind === "orbit" && view !== "anatomical") return;
   if (kind === "spin" && view !== "topology") return;
   if (kind === "flythrough") return startFlythrough();
-  const api = recordApi();
+  const api = videoExportApi();
   const status = document.getElementById("flythrough-status");
   if (!api) {
-    if (status) status.textContent = "Video export needs the desktop app";
+    if (status) status.textContent = "This browser cannot export video";
     return;
   }
   const when = new Date();
@@ -8730,9 +9014,10 @@ async function startOfflineVideo(kind) {
     if (controller.signal.aborted || sent < 1) {
       await api.recordCancel({ recordingId: started.recordingId });
     } else {
-      await api.recordStop({ recordingId: started.recordingId });
+      traceVideoSaved(await api.recordStop({ recordingId: started.recordingId }), name, VARIANTS[variant].key);
     }
   } catch (err) {
+    console.error(err);
     try { await api.recordCancel({ recordingId: started.recordingId }); } catch (ignore) { /* already closed */ }
     if (status) status.textContent = recordErrorText(err);
   } finally {
@@ -8793,6 +9078,7 @@ if (DEBUG) {
   // Headless verify hook (?debug=1): main-bronchus L/R, radiologist front,
   // endoluminal anterior tick + fork orifice labels.
   window.__p2_debug = {
+    browserVideoApi,
     estimatedLayer: () => ({
       visible: showEstimatedAirway,
       segments: ((A && A.estimated) || []).length,
