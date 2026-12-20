@@ -391,8 +391,8 @@ def downloads(tmp_path, monkeypatch):
     return home / "Downloads"
 
 
-def _export(client, folder):
-    return client.post("/api/traces/export", json={"dest_dir": str(folder)})
+def _export(client):
+    return client.post("/api/traces/export")
 
 
 def test_size_endpoint_counts_trace_bytes(client, root):
@@ -411,7 +411,7 @@ def test_export_zips_traces_with_a_manifest_into_downloads(client, root, downloa
     client.post("/api/traces/events", json={"event": "panel_switch", "data": {"panel": "ct"}})
     client.post("/api/traces/work-session/end", json={"reason": "switch"})
 
-    res = _export(client, downloads)
+    res = _export(client)
     assert res.status_code == 200
     name = res.json()["file_name"]
     assert name.startswith("bronchoroute-traces-") and name.endswith(".zip")
@@ -432,32 +432,23 @@ def test_export_zips_traces_with_a_manifest_into_downloads(client, root, downloa
 
 def test_export_never_overwrites_and_is_recorded_as_an_event(client, root, downloads):
     client.post("/api/traces/app-session", json={})
-    names = {_export(client, downloads).json()["file_name"] for _ in range(3)}
+    names = {_export(client).json()["file_name"] for _ in range(3)}
     assert len(names) == 3
     assert len(list(downloads.glob("*.zip"))) == 3
     assert [e["event"] for e in _events(root)].count("trace_export") == 3
-
-
-def test_export_refuses_any_folder_but_downloads(client, root, downloads, tmp_path):
-    client.post("/api/traces/app-session", json={})
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    assert _export(client, elsewhere).status_code == 422
-    assert _export(client, downloads / ".." / "Downloads" / ".." / "x").status_code == 422
-    assert not list(elsewhere.iterdir())
 
 
 def test_export_works_with_recording_off_and_adds_no_event(client, root, downloads):
     client.post("/api/traces/app-session", json={})
     client.put("/api/settings", json={"record_traces": False})
     before = len(_events(root))
-    res = _export(client, downloads)
+    res = _export(client)
     assert res.status_code == 200
     assert len(_events(root)) == before
 
 
 def test_export_with_no_traces_is_an_error_not_an_empty_zip(client, root, downloads):
-    res = _export(client, downloads)
+    res = _export(client)
     assert res.status_code == 404
     assert not list(downloads.glob("*.zip"))
 

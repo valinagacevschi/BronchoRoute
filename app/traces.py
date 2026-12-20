@@ -8,6 +8,7 @@ event, data, app_version.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -543,10 +544,6 @@ def snapshot_removed(case_id: str, number: int, image: bytes | None) -> None:
 # --- size and export -----------------------------------------------------------
 
 
-class ExportRefused(ValueError):
-    """Destination is not the user's Downloads folder."""
-
-
 class NoTraces(LookupError):
     """Nothing has been recorded yet."""
 
@@ -580,11 +577,11 @@ def _manifest() -> dict:
     }
 
 
-def export_zip(dest_dir: str) -> dict:
+def export_zip() -> dict:
     """Zip the whole traces tree plus a manifest into the user's Downloads folder."""
     downloads = (Path.home() / "Downloads").resolve()
-    if Path(dest_dir).resolve() != downloads or not downloads.is_dir():
-        raise ExportRefused("traces can only be exported to the Downloads folder")
+    if not downloads.is_dir():
+        raise OSError("Downloads folder not found")
     with _lock:
         if not list(traces_dir().glob("*.jsonl")):
             raise NoTraces("no traces recorded yet")
@@ -653,3 +650,31 @@ def planning(event: str, data: dict, case_id: str) -> None:
         emit(event, clean_data(event, data), case_id=case_id)
     except Exception:
         pass
+
+
+def save_settings(patch, put):
+    """Run put(patch) and log a record_traces switch: off before the write, on after it."""
+    want = patch.get("record_traces") if isinstance(patch, dict) else None
+    was_on = recording_enabled()
+    if want is False and was_on:
+        record_toggle("record_traces", False)
+    saved = put(patch)
+    if want is True and not was_on:
+        record_toggle("record_traces", True)
+    return saved
+
+
+def traced(event: str, data=lambda result, **route_args: {}):
+    """Route decorator: record a planning event after the handler succeeds.
+
+    `data(result, **route_args)` builds the payload from the handler result and
+    its path and body arguments. The handler needs a `case_id` argument.
+    """
+    def decorate(handler):
+        @functools.wraps(handler)
+        def wrapper(**route_args):
+            result = handler(**route_args)
+            planning(event, data(result, **route_args), route_args["case_id"])
+            return result
+        return wrapper
+    return decorate

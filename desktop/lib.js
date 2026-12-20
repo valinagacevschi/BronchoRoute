@@ -1,4 +1,3 @@
-// Changes: trace export name and result validators.
 // Changes: desktop start URL opens the editing page, not the read-only viewer (#70).
 // Changes: sidecar env points at the downloaded realism model (#67).
 // Changes: drop unused DISCLAIMER constant (footer/About live in the HTML template).
@@ -297,22 +296,6 @@ function isCaseId(value) {
   return typeof value === "string" && CASE_ID_RE.test(value);
 }
 
-const TRACE_EXPORT_NAME_RE = /^bronchoroute-traces-\d{8}-\d{6}(-\d+)?\.zip$/;
-
-function isTraceExportName(name) {
-  return typeof name === "string" && TRACE_EXPORT_NAME_RE.test(name);
-}
-
-// Settings shows only a file name or a fixed message; server text may hold paths.
-function traceExportResult(status, body) {
-  if (status === 200 && body && isTraceExportName(body.file_name)) {
-    return { ok: true, fileName: body.file_name };
-  }
-  if (status === 404) return { ok: false, error: "No traces recorded yet." };
-  if (status === 422) return { ok: false, error: "Traces can only be saved to the Downloads folder." };
-  return { ok: false, error: "Could not write the export file." };
-}
-
 const SAVE_REPORT_NAME_RE = /^local-\d{3,}_report_\d{8}-\d{4}\.pdf$/;
 
 function isSaveReportName(name) {
@@ -442,8 +425,6 @@ module.exports = {
   saveImageDefaultPath,
   isCaseId,
   isSaveReportName,
-  isTraceExportName,
-  traceExportResult,
   saveReportDefaultPath,
   JPEG_SIGNATURE,
   JPEG_MAX_BYTES,

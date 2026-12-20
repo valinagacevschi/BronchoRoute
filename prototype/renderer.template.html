@@ -997,7 +997,7 @@ body.walkthrough-active .walk-sim-label { display: block; }
     Press <kbd>N</kbd> in any panel to add a note to the trace. <kbd>Cmd</kbd> or <kbd>Ctrl</kbd> with <kbd>Enter</kbd>
     saves the note. <kbd>Esc</kbd> cancels it. Empty notes are discarded.</p>
     <p>Settings has a switch for recording and a switch for keeping 3D artifacts with the traces.
-    The desktop app also has an Export traces button, which writes a zip file to Downloads.
+    Export traces writes a zip file to Downloads.
     Check the export for identifying information before you share it.</p>
   </section>
 </template>
@@ -1022,6 +1022,9 @@ body.walkthrough-active .walk-sim-label { display: block; }
 // Embedded airway-data script still works; otherwise fetch payload for ?case=.
 // GET / (top-level) = read-only viewer mode; /workflow iframe = full edit.
 
+const featuresReady = fetch("/api/features").then(res => res.json()).catch(() => ({
+  legacy_review: false, viewer_only: false,
+}));
 const VIEWER_MODE = window.self === window.top
   && (location.pathname === "/" || location.pathname === "");
 window.__VIEWER_MODE__ = VIEWER_MODE;
@@ -1115,12 +1118,20 @@ async function refreshTracesSize() {
     settingsTracesSize.textContent = "Traces size: unknown";
   }
 }
+/** Settings, Export traces: the sidecar zips into Downloads. Show a file name or a fixed message, never server text. */
+async function exportTraces() {
+  const res = await fetch("/api/traces/export", { method: "POST" });
+  const body = await res.json().catch(() => null);
+  if (res.ok && body && /^bronchoroute-traces-[\d-]+\.zip$/.test(body.file_name)) {
+    return { ok: true, fileName: body.file_name };
+  }
+  return { ok: false, error: res.status === 404 ? "No traces recorded yet." : "Could not write the export file." };
+}
 settingsExport.addEventListener("click", async () => {
   settingsExportStatus.textContent = "Exporting…";
   settingsExport.disabled = true;
   try {
-    const result = await (typeof window.bronchoroute?.exportTraces === "function"
-      ? window.bronchoroute.exportTraces() : exportTracesBrowser());
+    const result = await exportTraces();
     settingsExportStatus.textContent = result && result.ok
       ? `Saved to Downloads: ${result.fileName}`
       : (result && result.error) || "Could not write the export file.";
@@ -1135,8 +1146,7 @@ document.getElementById("settings-open").addEventListener("click", async (event)
   event.preventDefault();
   settingsError.textContent = "";
   settingsExportStatus.textContent = "";
-  const canExport = typeof window.bronchoroute?.exportTraces === "function"
-    || await fetch("/api/features").then(r => r.json()).then(f => !f.viewer_only).catch(() => false);
+  const canExport = !(await featuresReady).viewer_only;
   settingsExport.hidden = !canExport;
   settingsExportWarning.hidden = !canExport;
   settingsSave.disabled = true;
@@ -1313,9 +1323,7 @@ function reviewWarningLines(A) {
 window.reviewWarningLines = reviewWarningLines;
 
 ensureAirway().then(async (A) => {
-const features = await fetch("/api/features").then(res => res.json()).catch(() => ({
-  legacy_review: false, viewer_only: false,
-}));
+const features = await featuresReady;
 await loadCtPanesScript().catch(err => console.warn(err));
 // Usage traces: the sidecar owns the writer. Failures never reach the user.
 function traceEvent(event, data = {}) {
@@ -7761,15 +7769,27 @@ function recordApi() {
   return api;
 }
 
+/** A canvas whose painted frames MediaRecorder records; requestFrame stamps them at real time. */
+function openCanvasRecorder({ width, height }) {
+  const mime = BROWSER_RECORD_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
+  if (!mime) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const stream = canvas.captureStream(0);
+  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
+  const chunks = [];
+  recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+  return { canvas, paint: canvas.getContext("2d"), track: stream.getVideoTracks()[0], recorder, mime, chunks };
+}
+
 /** Browser fallback for fly-through, orbit and spin: the desktop bridge pipes
  * frames to ffmpeg. Without it, paint each frame on a canvas and record it with
  * MediaRecorder at wall-clock pace (WebM). Same four calls as the bridge. */
 function browserVideoApi() {
   if (typeof MediaRecorder === "undefined"
     || typeof HTMLCanvasElement.prototype.captureStream !== "function") return null;
-  const mime = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"]
-    .find((m) => MediaRecorder.isTypeSupported(m));
-  if (!mime) return null;
+  if (!BROWSER_RECORD_TYPES.some((type) => MediaRecorder.isTypeSupported(type))) return null;
   let s = null;
   const close = (keep) => new Promise((resolve) => {
     if (!s) return resolve(null);
@@ -7777,7 +7797,7 @@ function browserVideoApi() {
     s = null;
     cur.recorder.onstop = () => {
       for (const track of cur.recorder.stream.getTracks()) track.stop();
-      const blob = new Blob(cur.chunks, { type: mime });
+      const blob = new Blob(cur.chunks, { type: cur.mime });
       if (keep && blob.size) downloadPngBlob(blob, cur.name);
       resolve(keep && blob.size ? { saved: true, size: blob.size } : { saved: false });
     };
@@ -7786,23 +7806,16 @@ function browserVideoApi() {
   return {
     async recordStart({ defaultName, width, height }) {
       if (s) throw new Error("Could not record video");
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const stream = canvas.captureStream(0);
-      const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
-      const chunks = [];
-      recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
-      recorder.start(250);
-      s = { canvas, ctx: canvas.getContext("2d"), track: stream.getVideoTracks()[0], recorder, chunks,
-        name: defaultName.replace(/\.mp4$/i, ".webm"), next: 0 };
+      const rec = openCanvasRecorder({ width, height });
+      rec.recorder.start(250);
+      s = { ...rec, name: defaultName.replace(/\.mp4$/i, ".webm"), next: 0 };
       return { recordingId: "browser", saved: true };
     },
     async recordFrame({ bytes }) {
       if (!s) return;
       const cur = s;
       const bitmap = await createImageBitmap(new Blob([bytes]));
-      cur.ctx.drawImage(bitmap, 0, 0, cur.canvas.width, cur.canvas.height);
+      cur.paint.drawImage(bitmap, 0, 0, cur.canvas.width, cur.canvas.height);
       bitmap.close();
       cur.track.requestFrame();
       // requestFrame stamps frames at real time: hold each one for 1/fps.
@@ -7819,15 +7832,6 @@ function videoExportApi() {
   return recordApi() || browserVideoApi();
 }
 
-/** Browser fallback for Settings, Export traces: the sidecar zips into Downloads. */
-async function exportTracesBrowser() {
-  const res = await fetch("/api/traces/export", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
-  });
-  const body = await res.json().catch(() => null);
-  if (res.ok && body && body.file_name) return { ok: true, fileName: body.file_name };
-  return { ok: false, error: body && typeof body.detail === "string" ? body.detail : "Could not write the export file." };
-}
 
 /** Browser fallback: record the Endoluminal iframe without the desktop bridge. */
 function browserRecordAvailable() {
@@ -7980,27 +7984,15 @@ const BROWSER_RECORD_TYPES = [
 function startBrowserRecording(name) {
   const size = recordSize();
   const frame = document.getElementById("endo3d-frame");
-  const mime = BROWSER_RECORD_TYPES.find(type => MediaRecorder.isTypeSupported(type));
-  if (!mime || !frame || !frame.contentWindow) {
+  const rec = openCanvasRecorder(size);
+  if (!rec || !frame || !frame.contentWindow) {
     showRecordStatus("This browser cannot record video");
     setRecordUi("idle");
     return;
   }
-  const canvas = document.createElement("canvas");
-  canvas.width = size.width;
-  canvas.height = size.height;
-  const paint = canvas.getContext("2d");
-  const stream = canvas.captureStream(0);
-  const recorder = new MediaRecorder(stream, {
-    mimeType: mime,
-    videoBitsPerSecond: 8_000_000,
-  });
-  const chunks = [];
+  const { paint, recorder, mime, chunks } = rec;
   const session = { view: "endoluminal", sent: 0, recorder, mime, chunks, name,
-    stopping: false, onMessage: null, track: stream.getVideoTracks()[0] };
-  recorder.ondataavailable = (ev) => {
-    if (ev.data && ev.data.size) chunks.push(ev.data);
-  };
+    stopping: false, onMessage: null, track: rec.track };
   recorder.onstop = () => {
     for (const track of recorder.stream.getTracks()) track.stop();
     removeEventListener("message", session.onMessage);
@@ -8356,7 +8348,7 @@ function endo3dRequest(payload, resultType, timeoutMs = 20000) {
     frame.contentWindow.postMessage({ ...payload, id }, location.origin);
     setTimeout(() => {
       removeEventListener("message", onMessage);
-      reject(new Error("Timed out rendering the 3D view"));
+      reject(new Error("Timed out rendering the 3D view (" + payload.type + ")"));
     }, timeoutMs);
   });
 }
@@ -8560,6 +8552,7 @@ async function startFlythrough() {
       traceVideoSaved(await api.recordStop({ recordingId: started.recordingId }), name, VARIANTS[variant].key);
     }
   } catch (err) {
+    console.error(err);
     try { await api.recordCancel({ recordingId: started.recordingId }); } catch (ignore) { /* already closed */ }
     if (status) status.textContent = recordErrorText(err);
   } finally {
@@ -9021,6 +9014,7 @@ async function startOfflineVideo(kind) {
       traceVideoSaved(await api.recordStop({ recordingId: started.recordingId }), name, VARIANTS[variant].key);
     }
   } catch (err) {
+    console.error(err);
     try { await api.recordCancel({ recordingId: started.recordingId }); } catch (ignore) { /* already closed */ }
     if (status) status.textContent = recordErrorText(err);
   } finally {
@@ -9081,6 +9075,7 @@ if (DEBUG) {
   // Headless verify hook (?debug=1): main-bronchus L/R, radiologist front,
   // endoluminal anterior tick + fork orifice labels.
   window.__p2_debug = {
+    browserVideoApi,
     estimatedLayer: () => ({
       visible: showEstimatedAirway,
       segments: ((A && A.estimated) || []).length,

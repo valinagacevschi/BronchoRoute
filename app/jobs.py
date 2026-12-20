@@ -42,6 +42,7 @@ from typing import Callable
 import paths
 import repo_root
 from atomic_json import atomic_write_json, json_file_lock
+from app import traces
 from app.caseref import CASE_ID_RE, CaseRef
 from app.cases import load_case_record
 from app.versions import register_artifact
@@ -539,8 +540,6 @@ def register_segment_artifacts(
 
 
 def _trace(job: "JobState", event: str, data: dict) -> None:
-    from app import traces
-
     traces.emit(event, data, case_id=job.case_id)
 
 
@@ -615,8 +614,6 @@ def _run_job(job: JobState, cmds: list[list[str]], clinician: str) -> None:
         except Exception:  # noqa: BLE001
             logging.getLogger(__name__).exception("bridge evidence failed")
         try:
-            from app import traces
-
             traces.capture_artifacts(job.case_id)
         except Exception:  # noqa: BLE001
             logging.getLogger(__name__).exception("trace artifacts failed")

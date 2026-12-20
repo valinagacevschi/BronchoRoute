@@ -37,7 +37,6 @@ const {
   resolveDataRoot,
   shouldWarnLowRam,
   sidecarOrigin,
-  traceExportResult,
   startPageUrl,
   splitCompleteLines,
   isSaveImageName,
@@ -320,28 +319,6 @@ async function startAppSession(port, token) {
   } catch (err) {
     // The sidecar is local; a missed launch event is not worth a dialog.
   }
-}
-
-// The renderer never supplies a path. Main resolves Downloads; the sidecar zips.
-function installTraceExport(port, token) {
-  ipcMain.handle("bronchoroute:export-traces", async () => {
-    try {
-      const response = await fetch(`${sidecarOrigin(port)}/api/traces/export`, {
-        method: "POST",
-        headers: { "X-BronchoRoute-Token": token, "Content-Type": "application/json" },
-        body: JSON.stringify({ dest_dir: app.getPath("downloads") }),
-      });
-      let body = null;
-      try {
-        body = await response.json();
-      } catch (err) {
-        body = null;
-      }
-      return traceExportResult(response.status, body);
-    } catch (err) {
-      return traceExportResult(0, null);
-    }
-  });
 }
 
 async function chooseStartUrl(port, token) {
@@ -862,7 +839,6 @@ async function launch() {
   installTokenHeader(port, token);
   await waitForHealth(port, token, HEALTH_TIMEOUT_MS);
   await startAppSession(port, token);
-  installTraceExport(port, token);
   await maybeWarnLowRam(port, token);
   const url = await chooseStartUrl(port, token);
   await mainWindow.loadURL(url);

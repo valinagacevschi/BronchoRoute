@@ -15,15 +15,6 @@ from test_anatomical_shared_trail_playwright import _scene_assets
 from test_app_server import _stamp_pipeline_version, _write_case_tree
 from test_viewer_v2_playwright import _playwright_or_skip
 
-EXPORT_BRIDGE = """
-window.__exports = 0;
-window.bronchoroute = { exportTraces: async () => {
-  window.__exports += 1;
-  return window.__exportResult || { ok: true, fileName: "bronchoroute-traces-20261220-101500.zip" };
-} };
-"""
-
-
 @pytest.fixture(scope="module")
 def tmp_pipeline(tmp_path_factory):
     root = tmp_path_factory.mktemp("traces_ui_pipeline")
@@ -222,7 +213,7 @@ def test_settings_trace_controls_save_and_show_size(server, tmp_pipeline):
         browser.close()
 
 
-def test_export_button_is_visible_in_the_browser_without_the_desktop_bridge(server):
+def test_export_button_is_visible_in_settings(server):
     with _playwright_or_skip()() as playwright:
         browser, page, _errors = _open_viewer(playwright, server)
         page.locator("#settings-open").click()
@@ -234,9 +225,21 @@ def test_export_button_is_visible_in_the_browser_without_the_desktop_bridge(serv
 
 def test_export_button_sits_bottom_right_and_reports_the_result(server):
     with _playwright_or_skip()() as playwright:
-        browser, page, _errors = _open_viewer(playwright, server, bridge=EXPORT_BRIDGE)
+        browser, page, _errors = _open_viewer(playwright, server)
         page.locator("#settings-open").click()
         page.locator("#settings-dialog").wait_for(state="visible")
+        calls = []
+
+        def answer(route):
+            calls.append(1)
+            if len(calls) == 1:
+                route.fulfill(status=200, content_type="application/json", body=json.dumps(
+                    {"file_name": "bronchoroute-traces-20261220-101500.zip", "size_bytes": 9}))
+            else:
+                route.fulfill(status=404, content_type="application/json",
+                              body=json.dumps({"detail": "no traces recorded yet"}))
+
+        page.route("**/api/traces/export", answer)
         export = page.locator("#settings-export-traces")
         export.wait_for(state="visible")
         assert export.inner_text() == "Export traces"
@@ -255,9 +258,8 @@ def test_export_button_sits_bottom_right_and_reports_the_result(server):
             "() => document.getElementById('settings-export-status').textContent.includes('bronchoroute-traces-')"
         )
         assert "bronchoroute-traces-20261220-101500.zip" in status.inner_text()
-        assert page.evaluate("window.__exports") == 1
+        assert len(calls) == 1
 
-        page.evaluate("window.__exportResult = { ok: false, error: 'No traces recorded yet.' }")
         export.click()
         page.wait_for_function(
             "() => document.getElementById('settings-export-status').textContent.includes('No traces')"
@@ -268,7 +270,7 @@ def test_export_button_sits_bottom_right_and_reports_the_result(server):
 
 def test_about_dialog_has_no_export_button(server):
     with _playwright_or_skip()() as playwright:
-        browser, page, _errors = _open_viewer(playwright, server, bridge=EXPORT_BRIDGE)
+        browser, page, _errors = _open_viewer(playwright, server)
         page.locator("#about-open").click()
         page.locator("#about-dialog").wait_for(state="visible")
         assert page.locator("#about-dialog button", has_text="Export").count() == 0
