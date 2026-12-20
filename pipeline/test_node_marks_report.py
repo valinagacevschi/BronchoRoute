@@ -151,7 +151,7 @@ def test_case_report_html(client, harness, fake_home):
     assert "Accession" not in body
 
 
-def _snapshot(client, length: float):
+def _snapshot(client, length: float, endpoint=(1.0, 2.0, 3.0)):
     import base64
     from io import BytesIO
 
@@ -161,10 +161,17 @@ def _snapshot(client, length: float):
     Image.new("RGB", (64, 48), (10, 20, 30)).save(buf, "JPEG")
     body = {
         "view": "inside", "simulated": False, "station": 1.0, "length": length,
-        "endpoint": [1.0, 2.0, 3.0],
+        "endpoint": list(endpoint),
         "image": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(),
     }
     return client.post("/api/cases/local-001/snapshots", json=body)
+
+
+def _route_endpoint(client):
+    """The current route's airway endpoint in RAS mm (the payload stores it relative to origin_mm)."""
+    payload = client.get("/api/cases/local-001/payload?allow_review=1").json()
+    assert payload["endpoint"] is not None
+    return [e + o for e, o in zip(payload["endpoint"], payload["origin_mm"])]
 
 
 def test_report_flags_snapshots_from_an_earlier_route(client, harness, fake_home):
@@ -178,9 +185,10 @@ def test_report_flags_snapshots_from_an_earlier_route(client, harness, fake_home
     case["route_target"]["route_length_mm"] = current
     harness["case"].write_text(json.dumps(case))
 
-    assert _snapshot(client, current).status_code == 201
-    assert _snapshot(client, current + 10).status_code == 201
-    assert _snapshot(client, current + 0.4).status_code == 201
+    end = _route_endpoint(client)
+    assert _snapshot(client, current, end).status_code == 201
+    assert _snapshot(client, current + 10, end).status_code == 201
+    assert _snapshot(client, current + 0.4, end).status_code == 201
     body = client.get("/api/cases/local-001/report").text
     assert "<b>Snapshot 2</b> came from an earlier route and is not part of the current plan" in body
     assert body.count("captured on an earlier route") == 1
@@ -189,6 +197,23 @@ def test_report_flags_snapshots_from_an_earlier_route(client, harness, fake_home
         client.delete(f"/api/cases/local-001/snapshots/{number}")
     clean = client.get("/api/cases/local-001/report").text
     assert "earlier route" not in clean
+
+
+def test_report_flags_snapshots_whose_endpoint_differs_at_the_same_length(client, harness, fake_home):
+    _set_clinician(client)
+    _seed_through_step(client, harness, 6)
+    assert _add_node(client, _lesion_ras(harness)).status_code == 200
+    assert client.post("/api/cases/local-001/nodes/1/route").status_code == 200
+    case = json.loads(harness["case"].read_text())
+    case["route_target"]["route_length_mm"] = 80.0
+    harness["case"].write_text(json.dumps(case))
+    end = _route_endpoint(client)
+
+    assert _snapshot(client, 80.0, end).status_code == 201
+    assert _snapshot(client, 80.0, [end[0] + 15.0, end[1], end[2]]).status_code == 201
+    body = client.get("/api/cases/local-001/report").text
+    assert "<b>Snapshot 2</b> came from an earlier route and is not part of the current plan" in body
+    assert body.count("captured on an earlier route") == 1
 
 
 def test_report_flags_all_snapshots_without_a_route_target(client, harness, fake_home):

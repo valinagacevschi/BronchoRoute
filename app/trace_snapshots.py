@@ -1,4 +1,4 @@
-# Changes: snapshot events use Work-session-local indexes and carry route length.
+# Changes: snapshot events use Work-session-local indexes, keyed per Case, and carry route length.
 """Trace events and files for Report snapshots added and removed."""
 
 from __future__ import annotations
@@ -8,8 +8,9 @@ import hashlib
 import paths
 from app import traces
 
-# (work_session_id, sqlite snapshot number) -> index within that Work session.
-_INDEXES: dict[tuple[str, int], int] = {}
+# (work_session_id, case_id, sqlite snapshot number) -> index within that Work session.
+# The number is a per-Case rowid, so it repeats across Cases.
+_INDEXES: dict[tuple[str, str, int], int] = {}
 
 
 def _snapshot_name(index: int) -> str:
@@ -22,18 +23,19 @@ def _next_index(work_session_id: str) -> int:
     return max(stems, default=0) + 1
 
 
-def _save_snapshot_file(number: int, image: bytes) -> tuple[int, str, str]:
+def _save_snapshot_file(case_id: str, number: int, image: bytes) -> tuple[int, str, str]:
     work_session_id = traces.STATE["work_session_id"]
-    key = (work_session_id, int(number))
+    digest = hashlib.sha256(image).hexdigest()
+    key = (work_session_id, case_id, int(number))
     index = _INDEXES.get(key)
-    if index is None:
+    target = traces.work_session_dir(work_session_id) / _snapshot_name(index) if index else None
+    # Reuse the file only when its bytes match; otherwise take a new index.
+    if target is None or not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != digest:
         index = _INDEXES[key] = _next_index(work_session_id)
-    name = _snapshot_name(index)
-    target = traces.work_session_dir(work_session_id) / name
-    if not target.is_file():
+        target = traces.work_session_dir(work_session_id) / _snapshot_name(index)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(image)
-    return index, name, hashlib.sha256(image).hexdigest()
+    return index, _snapshot_name(index), digest
 
 
 def _snapshot_ready(case_id: str, image: bytes | None) -> bool:
@@ -51,7 +53,7 @@ def snapshot_added(case_id: str, number: int, image: bytes | None, capture) -> N
         if not _snapshot_ready(case_id, image):
             return
         try:
-            index, name, digest = _save_snapshot_file(number, image)
+            index, name, digest = _save_snapshot_file(case_id, number, image)
         except Exception:
             traces.count_failure()
             return
@@ -74,7 +76,7 @@ def snapshot_removed(case_id: str, number: int, image: bytes | None) -> None:
         if not _snapshot_ready(case_id, image):
             return
         try:
-            index, name, _ = _save_snapshot_file(number, image)
+            index, name, _ = _save_snapshot_file(case_id, number, image)
         except Exception:
             traces.count_failure()
             return

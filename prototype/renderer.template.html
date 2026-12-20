@@ -6727,6 +6727,7 @@ function setupRouteTargetPanel() {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(routeTargetErrorDetail(body, res.status));
     const previousTarget = JSON.stringify([A.lesion, activeNodeId(), activeTargetRas()]);
+    const previousRoute = JSON.stringify([A.route, A.endpoint]);
     for (const key of Object.keys(A)) {
       if (!Object.prototype.hasOwnProperty.call(body, key)) delete A[key];
     }
@@ -6735,6 +6736,9 @@ function setupRouteTargetPanel() {
       resetSceneTrail();
       ensureSceneTrail().catch(() => null);
     }
+    // Station and length belong to the old route; a note must not carry them
+    // until the iframe posts a position on the new route.
+    if (JSON.stringify([A.route, A.endpoint]) !== previousRoute) endoRouteState = null;
     CHILDREN.clear();
     for (const edge of A.edges) {
       if (!CHILDREN.has(edge.f)) CHILDREN.set(edge.f, []);
@@ -9084,6 +9088,8 @@ document.getElementById("flythrough-cancel").addEventListener("click", () => {
 });
 
 if (DEBUG) {
+  // Test hook: lets the trace UI test read the station state and reload the payload.
+  window.__route_state_debug = { state: () => endoRouteState, reload: () => refreshCasePayload() };
   function mainBronchusNodes() {
     const carina = carinaNodeId();
     const children = (CHILDREN.get(carina) || []).map(e => ({

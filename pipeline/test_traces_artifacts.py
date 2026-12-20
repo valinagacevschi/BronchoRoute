@@ -266,6 +266,32 @@ def test_snapshot_indexes_are_session_local_and_sequential(client, harness):
     assert (harness["root"] / "traces" / "work" / second / removed["file"]).is_file()
 
 
+def test_same_snapshot_number_for_two_cases_gets_its_own_index_and_file(client, harness):
+    """Snapshot numbers are per-Case rowids, so number 1 exists for every Case."""
+    import base64
+
+    from app import traces, trace_snapshots
+    from app.report_snapshots import Capture
+
+    _set_clinician(client)
+    work = _start_work(client)
+    first, second = _jpeg_data_url((200, 30, 30)), _jpeg_data_url((30, 30, 200))
+    assert client.post("/api/cases/local-001/snapshots", json=_capture(image=first)).status_code == 201
+
+    # Another Case becomes active inside the same Work session (state set directly).
+    traces.STATE["case_id"] = "local-002"
+    image = base64.b64decode(second.split(",", 1)[1])
+    trace_snapshots.snapshot_added("local-002", 1, image, Capture(**_capture(image=second)))
+
+    added = [e["data"] for e in _events(harness["root"]) if e["event"] == "snapshot_added"]
+    assert len(added) == 2
+    assert added[0]["index"] != added[1]["index"] and added[0]["file"] != added[1]["file"]
+    folder = harness["root"] / "traces" / "work" / work
+    for data in added:
+        assert _sha(folder / data["file"]) == data["sha256"]
+    assert (folder / added[1]["file"]).read_bytes() == image
+
+
 def test_snapshots_write_nothing_without_a_work_session_or_with_recording_off(client, harness):
     _set_clinician(client)
     client.post("/api/traces/app-session", json={})
