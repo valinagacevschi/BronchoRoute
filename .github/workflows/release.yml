@@ -200,7 +200,7 @@ jobs:
       # dist/latest-mac.yml.
       - name: Zip signed app and write latest-mac.yml
         working-directory: desktop
-        run: npx electron-builder --mac zip --arm64 --prepackaged dist/mac-arm64/BronchoRoute.app --publish never
+        run: npx electron-builder --mac zip --arm64 --prepackaged dist/mac-arm64 --publish never
 
       - name: Guard artifact size (2 GiB)
         working-directory: desktop

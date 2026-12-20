@@ -100,7 +100,7 @@ Assets on the release:
 
 The macOS job signs with Developer ID and hardened runtime, notarizes and staples
 the app and DMG (`npm run sign`), then zips the signed app with
-`electron-builder --prepackaged`. The Windows installer is not code-signed.
+`electron-builder --prepackaged dist/mac-arm64`. The Windows installer is not code-signed.
 `build-windows.yml` stays as the main-branch build check (`--publish never`).
 
 Repository secrets for the macOS job:
