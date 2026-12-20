@@ -1,0 +1,234 @@
+name: Release
+
+# Tag-driven release. Push a tag v<version> that equals desktop/package.json
+# "version". Prerelease tags (v0.1.3-rc1) publish as GitHub prereleases.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.ref_name }}
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check tag matches package.json version
+        run: node desktop/scripts/check-release-tag.js "$TAG"
+
+      # Assets upload to a draft. The publish job makes it public once both
+      # platforms are attached, so the updater never sees a half-built release.
+      - name: Create draft release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; reusing it."
+            exit 0
+          fi
+          flags=(--draft --title "$TAG" --generate-notes --verify-tag)
+          if [[ "$TAG" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" "${flags[@]}"
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Check tag matches package.json version
+        run: node desktop/scripts/check-release-tag.js "$env:TAG"
+
+      - name: Install Node dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install TotalSegmentator & PyTorch (CPU)
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $requirements = "$env:RUNNER_TEMP\requirements.txt"
+          uv export --frozen --project ..\pipeline --no-dev --no-hashes --no-emit-project --no-emit-package torch --no-emit-package torchvision > $requirements
+          python -m pip install --upgrade pip
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -r $requirements
+
+      - name: Stage bundled Python
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          if (Test-Path build/python) { Remove-Item build/python -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path build/python | Out-Null
+          Copy-Item -Path "$env:pythonLocation\*" -Destination build/python -Recurse -Force
+
+      - name: Install and stage ffmpeg
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y
+          New-Item -ItemType Directory -Force -Path build/ffmpeg | Out-Null
+          $ffmpeg = Get-ChildItem "$env:ChocolateyInstall\lib\ffmpeg\tools" -Recurse -Filter ffmpeg.exe | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $ffmpeg) { $ffmpeg = (Get-Command ffmpeg).Source }
+          Copy-Item -Path $ffmpeg -Destination build/ffmpeg/ffmpeg.exe -Force
+
+      # --publish never still writes dist/latest.yml (the package.json publish
+      # block is present). Upload is done by gh below.
+      - name: Build Windows installer
+        working-directory: desktop
+        run: npx electron-builder --win --publish never
+
+      - name: Guard artifact size (2 GiB)
+        working-directory: desktop
+        run: node -e "require('./updater').assertReleaseArtifactsUnderLimit('dist')"
+
+      - name: Upload to release
+        shell: bash
+        working-directory: desktop
+        run: |
+          test -f dist/latest.yml
+          gh release upload "$TAG" dist/*.exe dist/*.exe.blockmap dist/latest.yml --clobber
+
+  build-macos:
+    needs: prepare
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Check tag matches package.json version
+        run: node desktop/scripts/check-release-tag.js "$TAG"
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install build tools
+        run: command -v pkg-config >/dev/null || brew install pkgconf
+
+      - name: Install Node dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Import signing certificate into a temporary keychain
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+        run: |
+          set -euo pipefail
+          for name in MACOS_CERTIFICATE MACOS_CERTIFICATE_PWD; do
+            if [[ -z "${!name}" ]]; then
+              echo "Repository secret $name is not set." >&2
+              exit 1
+            fi
+          done
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password=$(uuidgen)
+          echo "::add-mask::$password"
+          echo "KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
+          cert="$RUNNER_TEMP/certificate.p12"
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$cert"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$cert" -P "$MACOS_CERTIFICATE_PWD" -A -t cert -f pkcs12 -k "$keychain"
+          rm -f "$cert"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          existing=$(security list-keychains -d user | tr -d '"')
+          security list-keychains -d user -s "$keychain" $existing
+          # notarytool looks up profiles in the default keychain.
+          security default-keychain -s "$keychain"
+
+      - name: Store notarytool credentials
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for name in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!name}" ]]; then
+              echo "Repository secret $name is not set." >&2
+              exit 1
+            fi
+          done
+          xcrun notarytool store-credentials br-notary-ci \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --keychain "$KEYCHAIN_PATH" >/dev/null
+          echo "NOTARY_PROFILE=br-notary-ci" >> "$GITHUB_ENV"
+          echo "TEAM_ID=$APPLE_TEAM_ID" >> "$GITHUB_ENV"
+
+      - name: Build Python, ffmpeg and unpacked app
+        working-directory: desktop
+        run: npm run build:python && npm run build:ffmpeg && npm run pack
+
+      # Signs the app inside out, builds and signs the DMG, notarizes the DMG
+      # and staples both. Fails if notarization is not Accepted.
+      - name: Sign and notarize
+        working-directory: desktop
+        run: npm run sign
+
+      # Zip the signed, stapled app (electron-updater needs the zip). The
+      # prepackaged app is not re-signed or rebuilt; this also writes
+      # dist/latest-mac.yml.
+      - name: Zip signed app and write latest-mac.yml
+        working-directory: desktop
+        run: npx electron-builder --mac zip --arm64 --prepackaged dist/mac-arm64/BronchoRoute.app --publish never
+
+      - name: Guard artifact size (2 GiB)
+        working-directory: desktop
+        run: |
+          node -e "require('./updater').assertReleaseArtifactsUnderLimit('dist')"
+          node -e "require('./updater').assertReleaseArtifactsUnderLimit('dist/mac-arm64')"
+
+      - name: Upload to release
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          test -f dist/latest-mac.yml
+          gh release upload "$TAG" \
+            dist/*-arm64.zip dist/*-arm64.zip.blockmap dist/latest-mac.yml \
+            dist/mac-arm64/*-arm64.dmg --clobber
+
+      - name: Delete temporary keychain
+        if: always()
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" && -e "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+  publish:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish release
+        run: |
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

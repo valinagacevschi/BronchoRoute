@@ -1,4 +1,5 @@
 // Changes: cover update gating, prompt-before-download, quiet errors, settings, 2 GiB guard.
+// Changes: cover manual check (up to date, not packaged, concurrency guard).
 "use strict";
 
 const assert = require("node:assert/strict");
@@ -301,4 +302,103 @@ test("artifact size guard fails at 2 GiB", () => {
       /2 GiB/,
     );
   }
+});
+
+test("manual check ignores updates_enabled and shows an up-to-date dialog", async () => {
+  const updater = new FakeUpdater({ notAvailable: true });
+  const dialog = fakeDialog([0]);
+  const result = await maybeCheckForUpdates({
+    manual: true,
+    packaged: true,
+    updatesEnabled: false,
+    updater,
+    dialog,
+  });
+  assert.equal(updater.checkCalls, 1);
+  assert.equal(result.available, false);
+  assert.equal(dialog.calls.length, 1);
+  assert.match(dialog.calls[0].message, /up to date/i);
+});
+
+test("launch check stays silent when no update exists", async () => {
+  const updater = new FakeUpdater({ notAvailable: true });
+  const dialog = fakeDialog([0]);
+  await maybeCheckForUpdates({ packaged: true, updatesEnabled: true, updater, dialog });
+  assert.equal(dialog.calls.length, 0);
+});
+
+test("manual check unpackaged shows an info dialog and never checks", async () => {
+  const updater = new FakeUpdater();
+  const dialog = fakeDialog([0]);
+  const result = await maybeCheckForUpdates({ manual: true, packaged: false, updater, dialog });
+  assert.equal(result.checked, false);
+  assert.equal(updater.checkCalls, 0);
+  assert.equal(dialog.calls.length, 1);
+  assert.match(dialog.calls[0].message, /only available in the packaged app/);
+});
+
+test("manual check with an available update uses the normal prompts", async () => {
+  const updater = new FakeUpdater();
+  const dialog = fakeDialog([1]);
+  const result = await maybeCheckForUpdates({
+    manual: true,
+    packaged: true,
+    updater,
+    dialog,
+  });
+  assert.equal(dialog.calls.length, 1);
+  assert.deepEqual(dialog.calls[0].buttons, ["Download", "Later"]);
+  assert.equal(result.available, true);
+});
+
+test("manual check error shows a short dialog", async () => {
+  const updater = new FakeUpdater({ errorEvent: new Error("ENOTFOUND") });
+  const dialog = fakeDialog([0]);
+  const result = await maybeCheckForUpdates({
+    manual: true,
+    packaged: true,
+    updater,
+    dialog,
+    logger: { error() {}, info() {}, warn() {}, debug() {} },
+  });
+  assert.equal(result.error, true);
+  assert.equal(dialog.calls.length, 1);
+  assert.match(dialog.calls[0].message, /could not check/);
+});
+
+test("a second check while one runs does not call the updater again", async () => {
+  const updater = new FakeUpdater();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const calls = [];
+  const dialog = {
+    calls,
+    async showMessageBox(winOrOpts, maybeOpts) {
+      const opts = maybeOpts || winOrOpts;
+      calls.push(opts);
+      if (opts.buttons && opts.buttons[0] === "Download") {
+        await gate;
+        return { response: 1 };
+      }
+      return { response: 0 };
+    },
+  };
+  const first = maybeCheckForUpdates({ packaged: true, updatesEnabled: true, updater, dialog });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  const second = await maybeCheckForUpdates({ manual: true, packaged: true, updater, dialog });
+  assert.equal(second.busy, true);
+  assert.equal(updater.checkCalls, 1);
+  assert.match(calls[1].message, /already in progress/);
+  const third = await maybeCheckForUpdates({ packaged: true, updatesEnabled: true, updater, dialog });
+  assert.equal(third.busy, true);
+  release();
+  await first;
+  const after = await maybeCheckForUpdates({
+    manual: true,
+    packaged: true,
+    updater: new FakeUpdater({ notAvailable: true }),
+    dialog,
+  });
+  assert.equal(after.available, false);
 });

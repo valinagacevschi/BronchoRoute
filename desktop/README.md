@@ -1,4 +1,5 @@
 <!-- Changes: document GitHub Releases auto-update (ask before download; Settings switch). -->
+<!-- Changes: document tag-driven release workflow, secrets and Check for Updates. -->
 <!-- Changes: document npm run build:ffmpeg and the packaged LGPL binary path. -->
 # BronchoRoute desktop shell
 
@@ -75,6 +76,45 @@ after the viewer loads, only when Settings → "Check for updates at launch" is 
 never checks. When an update is found, a native dialog asks before downloading;
 after download, another dialog asks before restarting to install. Offline or
 missing-release errors are logged once and do not block the app.
+
+The app menu has "Check for Updates…". It runs the same check on demand, even
+when the launch check is off. It shows "You are up to date" when there is no
+update, and an info dialog in dev/unpackaged runs. Only one check runs at a time.
+
+### Releasing
+
+Set `version` in `desktop/package.json`, merge, then push a tag `v<version>`
+(for example `v0.1.3`). `.github/workflows/release.yml` fails if the tag is not
+`v` + that version (`scripts/check-release-tag.js`). A tag with a `-`
+(`v0.1.3-rc1`) publishes as a GitHub prerelease; the updater does not offer
+prereleases. The workflow builds Windows x64 and macOS arm64 in parallel,
+uploads to a draft release, and makes the release public after both succeed. If
+a build fails, the draft stays; fix and re-run the failed jobs.
+
+Assets on the release:
+
+| Platform | Files |
+|---|---|
+| Windows x64 | `BronchoRoute-<v>-x64.exe`, `.exe.blockmap`, `latest.yml` |
+| macOS arm64 | `BronchoRoute-<v>-arm64.zip` (used by the updater), `.zip.blockmap`, `BronchoRoute-<v>-arm64.dmg`, `latest-mac.yml` |
+
+The macOS job signs with Developer ID and hardened runtime, notarizes and staples
+the app and DMG (`npm run sign`), then zips the signed app with
+`electron-builder --prepackaged`. The Windows installer is not code-signed.
+`build-windows.yml` stays as the main-branch build check (`--publish never`).
+
+Repository secrets for the macOS job:
+
+| Secret | Value |
+|---|---|
+| `MACOS_CERTIFICATE` | base64 of the Developer ID Application `.p12` (`base64 -i cert.p12`) |
+| `MACOS_CERTIFICATE_PWD` | password of that `.p12` |
+| `APPLE_ID` | Apple ID email used for notarization |
+| `APPLE_APP_SPECIFIC_PASSWORD` | app-specific password for that Apple ID |
+| `APPLE_TEAM_ID` | 10-character team id (used as `TEAM_ID`) |
+
+The job imports the certificate into a temporary keychain, creates the
+`br-notary-ci` notarytool profile, and deletes the keychain at the end.
 
 `npm run pack` still builds the unpacked `dir` target with `--publish never`.
 Release artifacts are arm64 `dmg` and `zip` (plus `dir` for smoke tests), named
