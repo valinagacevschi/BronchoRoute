@@ -22,16 +22,40 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
 
       - name: Check tag matches package.json version
         run: node desktop/scripts/check-release-tag.js "$TAG"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Pipeline server tests
+        working-directory: pipeline
+        run: uv run pytest -q -m server test_app_server.py test_server_settings.py
+
+      - name: Install Node dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Desktop tests
+        working-directory: desktop
+        run: npm test
 
       # Assets upload to a draft. The publish job makes it public once both
       # platforms are attached, so the updater never sees a half-built release.
       - name: Create draft release
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; reusing it."
+            if [[ "$(gh release view "$TAG" --json isDraft -q .isDraft)" != "true" ]]; then
+              echo "Release $TAG is already published. Bump the version and push a new tag." >&2
+              exit 1
+            fi
+            echo "Release $TAG already exists as a draft; reusing it."
             exit 0
           fi
           flags=(--draft --title "$TAG" --generate-notes --verify-tag)
@@ -99,6 +123,23 @@ jobs:
       - name: Build Windows installer
         working-directory: desktop
         run: npx electron-builder --win --publish never
+
+      - name: Attest Windows build
+        working-directory: desktop
+        shell: pwsh
+        run: node scripts/attest-windows.js
+
+      - name: Upload attestation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-attestation
+          path: |
+            desktop/dist/attestation/attestation.json
+            desktop/dist/attestation/windows-renderer.png
+            desktop/dist/attestation/pyspy-dumps.txt
+            desktop/dist/attestation/logs/
+          if-no-files-found: ignore
 
       - name: Guard artifact size (2 GiB)
         working-directory: desktop

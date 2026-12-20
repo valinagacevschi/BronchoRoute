@@ -1,3 +1,4 @@
+// Changes: update-check failures are logged to stderr; the manual check shows an error dialog.
 // Changes: save and record IPC return file sizes for the usage trace.
 // Changes: start the App session after health and export traces to Downloads over IPC.
 // Changes: desktop window opens the editing page, not the read-only viewer (#70).
@@ -67,6 +68,7 @@ const {
   maybeCheckForUpdates,
   readUpdatesEnabled,
   settingsFilePath,
+  stripPaths,
 } = require("./updater");
 
 app.setName("BronchoRoute");
@@ -889,7 +891,9 @@ function startUpdateCheck(dataRoot) {
     updater,
     dialog,
     browserWindow: mainWindow,
-  }).catch(() => {});
+  }).catch((err) => {
+    process.stderr.write(`update check failed: ${stripPaths(String((err && err.message) || err))}\n`);
+  });
 }
 
 async function checkForUpdatesManually() {
@@ -904,7 +908,10 @@ async function checkForUpdatesManually() {
     updater,
     dialog,
     browserWindow: mainWindow,
-  }).catch(() => {});
+  }).catch((err) => {
+    process.stderr.write(`update check failed: ${stripPaths(String((err && err.message) || err))}\n`);
+    dialog.showErrorBox("BronchoRoute", "Could not check for updates. Try again later.");
+  });
 }
 
 async function start() {
