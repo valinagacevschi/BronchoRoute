@@ -100,7 +100,7 @@ from app.jobs import (
 )
 from app.masks import MasksUnavailable, build_masks_crop, read_masks_bytes
 from app.models_dl import router as models_router
-from app import traces
+from app import trace_snapshots, traces
 from app.trace_routes import router as trace_router
 from app.settings import (
     DEFAULT_CT_VIEW,
@@ -1160,7 +1160,7 @@ def api_add_snapshot(case_id: str, body: report_snapshots.Capture):
         number = report_snapshots.append(ref, body)
     except (UnknownCase, ValueError) as exc:
         raise _http_for_case(exc) from exc
-    traces.snapshot_added(case_id, number, report_snapshots.full_image(ref, number), body)
+    trace_snapshots.snapshot_added(case_id, number, report_snapshots.full_image(ref, number), body)
     return {"id": number}
 
 
@@ -1171,7 +1171,7 @@ def api_remove_snapshot(case_id: str, number: int):
         image = report_snapshots.full_image(ref, number)
         if not report_snapshots.remove(ref, number):
             raise HTTPException(status_code=404, detail="Snapshot not found")
-        traces.snapshot_removed(case_id, number, image)
+        trace_snapshots.snapshot_removed(case_id, number, image)
         return {"removed": number}
     except UnknownCase as exc:
         raise _http_for_case(exc) from exc

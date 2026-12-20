@@ -6090,6 +6090,7 @@ window.addEventListener("message", (ev) => {
   if (fromEndo && data.type === "endo3d-ready") {
     endoFrame.dataset.ready = "yes";
     syncSnapshotControls();
+    syncFlythroughUi();
     // The first set-active can arrive before the iframe listens. Send it again.
     try {
       document.getElementById("endo3d-frame")
@@ -8211,6 +8212,7 @@ function flythroughBlockReason() {
   if (!target) return "Choose a RouteTarget";
   if (target.stale) return target.reason ? String(target.reason) : "RouteTarget is stale";
   if (!A.fly || !Array.isArray(A.fly.s) || !(A.fly.s.length > 1)) return "No route to fly";
+  if (endo3dVisible() && document.getElementById("endo3d-frame").dataset.ready !== "yes") return "Waiting for the 3D view";
   return "";
 }
 

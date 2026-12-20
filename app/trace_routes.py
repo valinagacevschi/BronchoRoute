@@ -8,7 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app import traces
+from app import trace_export, traces
 from app.cases import UnknownCase
 
 router = APIRouter()
@@ -39,14 +39,14 @@ def api_traces_event(body: TraceEventBody):
 
 @router.get("/api/traces/size")
 def api_traces_size():
-    return {"bytes": traces.traces_size()}
+    return {"bytes": trace_export.traces_size()}
 
 
 @router.post("/api/traces/export")
 def api_traces_export():
     try:
-        return traces.export_zip()
-    except traces.NoTraces as exc:
+        return trace_export.export_zip()
+    except trace_export.NoTraces as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail="Could not write the export file") from exc
