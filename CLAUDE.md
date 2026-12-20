@@ -20,6 +20,10 @@ Source files start with a `// Changes: ...` header comment. Keep it up to date.
 
 `BRONCHOROUTE_DATA_ROOT` (data root, default `~/Library/Application Support/BronchoRoute`), `BRONCHOROUTE_FFMPEG` (dev ffmpeg path), `BRONCHOROUTE_FORCE_WEIGHTS=1`, `BRONCHOROUTE_WEIGHTS_BASE_URL`, `BRONCHOROUTE_MODELS_BASE_URL`.
 
+## Usage traces
+
+The Python sidecar is the only trace writer (`app/traces.py`). Events append to `<data root>/traces/YYYY-MM-DD.jsonl`. Each Work session has `traces/work/<id>/` with `case_state.json`, `snapshots/*.jpg` and `artifacts/` plus `manifest.json`. Traces never leave the machine except through Settings, Export traces. Event names and their allowed fields live in `CLIENT_EVENTS` in `app/traces.py`. Add a field there before sending it. Case deletion must never touch `traces/`. The viewer-only server writes nothing.
+
 ## Gotchas
 
 - Desktop packaging, encoder and Windows build gotchas are in `desktop/CLAUDE.md`.

@@ -1,3 +1,4 @@
+# Changes: import confirm starts a Work session and records the Series confirmation.
 # Changes: save the clinician's Series override reason, not the classifier note.
 # Changes: scan marks a Series already in the Case Library.
 # Changes: bounded Archive extraction, opaque sessions and identifier-free import results.
@@ -257,6 +258,13 @@ def import_and_process(
                 session[0], series_key, clinician=clinician, override_reason=reason,
             )
             case_id = result["case_id"]
+            from app import traces
+
+            traces.try_start_work_session(case_id, "import")
+            traces.emit("series_confirmed", {
+                key: value for key, value in traces.ct_facts(case_id).items()
+                if key in {"kernel_class", "contrast"}
+            } | {"overridden": bool(reason)}, case_id=case_id)
             case_path = paths.LOCAL_CASES / case_id / "case.json"
             import json
             document = json.loads(case_path.read_text())
@@ -269,6 +277,9 @@ def import_and_process(
         except Exception:
             release_import(import_id)
             if case_id:
+                from app import traces
+
+                traces.end_work_session_for(case_id, "switch")
                 shutil.rmtree(paths.LOCAL_CASES / case_id, ignore_errors=True)
             raise
 

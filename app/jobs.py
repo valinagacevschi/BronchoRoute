@@ -1,3 +1,4 @@
+# Changes: job events and the trace artifact bundle at job success.
 # Changes: run the non-fatal lung nodule stage after the graph step.
 # Changes: graph step receives the same-run pulmonary artery mask.
 # Changes: no-lungs and empty-graph reasons keep their own step names.
@@ -537,17 +538,26 @@ def register_segment_artifacts(
         return entry
 
 
+def _trace(job: "JobState", event: str, data: dict) -> None:
+    from app import traces
+
+    traces.emit(event, data, case_id=job.case_id)
+
+
 def _run_job(job: JobState, cmds: list[list[str]], clinician: str) -> None:
     cwd = _pipeline_cwd()
     job.status = "running"
     job.started_at = time.monotonic()
     _persist_job(job)
     logging.getLogger(__name__).info("pipeline job started")
+    _trace(job, "job_started", {"kind": job.kind})
     deadline = time.monotonic() + _job_timeout_s
     try:
         job.append_log("step: reading")
+        _trace(job, "job_step", {"step": "reading"})
         for cmd in cmds:
             job.append_log(f"step: {_step_for_command(cmd)}")
+            _trace(job, "job_step", {"step": _step_for_command(cmd)})
             with job._lock:
                 if job._cancelled.is_set():
                     raise RuntimeError("cancelled")
@@ -604,6 +614,12 @@ def _run_job(job: JobState, cmds: list[list[str]], clinician: str) -> None:
             auto_decide_bridges(job.case_id)
         except Exception:  # noqa: BLE001
             logging.getLogger(__name__).exception("bridge evidence failed")
+        try:
+            from app import traces
+
+            traces.capture_artifacts(job.case_id)
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("trace artifacts failed")
         job.status = "succeeded"
         job.pid = None
         job.append_log("segmentation_done")
@@ -634,6 +650,13 @@ def _run_job(job: JobState, cmds: list[list[str]], clinician: str) -> None:
                     shutil.rmtree(directory, ignore_errors=True)
         _clear_pid(job)
         job.finished_at = time.monotonic()
+        finished = {
+            "status": job.status,
+            "duration_s": round(job.finished_at - (job.started_at or job.finished_at), 1),
+        }
+        if job.status == "failed":
+            finished["step"] = _last_logged_step(job.log_lines)
+        _trace(job, "job_finished", finished)
         job.pid = None
         _persist_job(job)
         with _jobs_lock:

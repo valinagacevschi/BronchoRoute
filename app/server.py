@@ -1,3 +1,4 @@
+# Changes: usage trace endpoints and hooks for scan, delete, reprocess and snapshots.
 # Changes: read-only axial nodule contour artifact route for the CT panes (#73).
 # Changes: route target accepts generate_realism so the viewer checkbox controls generation (#68).
 # Changes: route depth PNG endpoint before the RGB route so kf-N.depth.png resolves (#66).
@@ -90,11 +91,13 @@ from app.jobs import (
     close_sidecar_log,
     latest_job,
     register_segment_artifacts,
+    job_in_progress,
     start_segment_job,
     terminate_all_jobs,
 )
 from app.masks import MasksUnavailable, build_masks_crop, read_masks_bytes
 from app.models_dl import router as models_router
+from app import traces
 from app.settings import (
     DEFAULT_CT_VIEW,
     ClinicianNotSet,
@@ -505,6 +508,8 @@ def api_library():
 @app.delete("/api/library")
 def api_library_delete():
     try:
+        if not job_in_progress():
+            traces.end_work_session_for(traces.active_case_id() or "", "delete")
         return delete_library()
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -513,6 +518,8 @@ def api_library_delete():
 @app.delete("/api/cases/{case_id}")
 def api_case_delete(case_id: str):
     try:
+        if not job_in_progress():
+            traces.end_work_session_for(case_id, "delete")
         return delete_case(case_id)
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -527,6 +534,8 @@ def api_reprocess(case_id: str):
         ref = CaseRef.parse(case_id)
         if ref.kind != "local":
             raise UnknownCase(f"unknown case: {case_id}")
+        if not job_in_progress():
+            traces.try_start_work_session(case_id, "reprocess")
         return start_segment_job(case_id, clinician["clinician"], reprocess=True)
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -545,7 +554,14 @@ def api_workflow(case_id: str):
 @app.post("/api/imports/scan")
 def api_import_scan(body: ImportScanBody):
     try:
-        return scan_series(body.path)
+        result = scan_series(body.path)
+        unreadable = result.get("unreadable_files")
+        traces.emit("scan", {
+            "series_count": len(result.get("series", [])),
+            "study_count": len(result.get("studies", [])),
+            "unreadable_files": len(unreadable) if isinstance(unreadable, list) else unreadable,
+        })
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1112,16 +1128,22 @@ def api_snapshots(case_id: str):
 @app.post("/api/cases/{case_id}/snapshots", status_code=201)
 def api_add_snapshot(case_id: str, body: report_snapshots.Capture):
     try:
-        return {"id": report_snapshots.append(CaseRef.parse(case_id), body)}
+        ref = CaseRef.parse(case_id)
+        number = report_snapshots.append(ref, body)
     except (UnknownCase, ValueError) as exc:
         raise _http_for_case(exc) from exc
+    traces.snapshot_added(case_id, number, report_snapshots.full_image(ref, number), body)
+    return {"id": number}
 
 
 @app.delete("/api/cases/{case_id}/snapshots/{number}")
 def api_remove_snapshot(case_id: str, number: int):
     try:
-        if not report_snapshots.remove(CaseRef.parse(case_id), number):
+        ref = CaseRef.parse(case_id)
+        image = report_snapshots.full_image(ref, number)
+        if not report_snapshots.remove(ref, number):
             raise HTTPException(status_code=404, detail="Snapshot not found")
+        traces.snapshot_removed(case_id, number, image)
         return {"removed": number}
     except UnknownCase as exc:
         raise _http_for_case(exc) from exc
@@ -1214,6 +1236,79 @@ def api_confirm_candidate(case_id: str, index: int):
         raise _http_for_case(exc) from exc
 
 
+class AppSessionBody(BaseModel):
+    app_version: str | None = None
+
+
+@app.post("/api/traces/app-session")
+def api_traces_app_session(body: AppSessionBody):
+    return {"app_session_id": traces.start_app_session(body.app_version)}
+
+
+class TraceEventBody(BaseModel):
+    event: str
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/api/traces/events")
+def api_traces_event(body: TraceEventBody):
+    try:
+        traces.record(body.event, body.data)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@app.get("/api/traces/size")
+def api_traces_size():
+    return {"bytes": traces.traces_size()}
+
+
+class TraceExportBody(BaseModel):
+    dest_dir: str
+
+
+@app.post("/api/traces/export")
+def api_traces_export(body: TraceExportBody):
+    try:
+        return traces.export_zip(body.dest_dir)
+    except traces.ExportRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except traces.NoTraces as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not write the export file") from exc
+
+
+@app.post("/api/traces/app-session/end")
+def api_traces_app_session_end():
+    traces.end_app_session()
+    return {"ok": True}
+
+
+class WorkSessionBody(BaseModel):
+    case_id: str
+    reason: Literal["import", "reopen", "reprocess"]
+
+
+@app.post("/api/traces/work-session")
+def api_traces_work_session(body: WorkSessionBody):
+    try:
+        return {"work_session_id": traces.start_work_session(body.case_id, body.reason)}
+    except UnknownCase as exc:
+        raise _http_for_case(exc) from exc
+
+
+class WorkSessionEndBody(BaseModel):
+    reason: Literal["switch", "delete", "quit"]
+
+
+@app.post("/api/traces/work-session/end")
+def api_traces_work_session_end(body: WorkSessionEndBody):
+    traces.end_work_session(body.reason)
+    return {"ok": True}
+
+
 @app.get("/api/settings")
 def api_get_settings():
     return get_settings()
@@ -1222,7 +1317,14 @@ def api_get_settings():
 @app.put("/api/settings")
 async def api_put_settings(request: Request):
     try:
-        return put_settings(await request.json())
+        patch = await request.json()
+        was_on = traces.recording_enabled()
+        if isinstance(patch, dict) and patch.get("record_traces") is False and was_on:
+            traces.record_toggle("record_traces", False)
+        saved = put_settings(patch)
+        if isinstance(patch, dict) and patch.get("record_traces") is True and not was_on:
+            traces.record_toggle("record_traces", True)
+        return saved
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

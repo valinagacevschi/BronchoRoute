@@ -1,3 +1,4 @@
+# Changes: trace settings default on in the public settings.
 # Changes: viewer-only GET settings/clinician never writes on a read-only app_state.
 # Changes: auto-generate 3-letter initials on fresh load and empty PUT.
 # Changes: filevault_note_shown is a boolean on the shared settings API.
@@ -91,7 +92,10 @@ def test_settings_preserved_by_all_writers(client):
         "initials": "AB", "role": "", "updates_enabled": False, "disclaimer_ack": True,
         "ram_warning_shown": True,
     }
-    expected = {**patch, "filevault_note_shown": False}
+    expected = {
+        **patch, "filevault_note_shown": False,
+        "record_traces": True, "keep_trace_artifacts": True,
+    }
     assert client.put("/api/settings", json=patch).json() == expected
     assert client.get("/api/settings").json() == expected
     assert client.put("/api/clinician", json={"role": "Radiologist", "initials": "C.D."}).status_code == 200

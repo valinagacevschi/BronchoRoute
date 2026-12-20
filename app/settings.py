@@ -1,3 +1,4 @@
+# Changes: record_traces and keep_trace_artifacts settings, default on.
 # Changes: viewer-only never writes settings (read-only data root).
 # Changes: empty/missing initials become 3 random A–Z letters, persisted once.
 # Changes: allow filevault_note_shown on the shared settings API.
@@ -196,6 +197,8 @@ PUBLIC_DEFAULTS = {
     "disclaimer_ack": False,
     "filevault_note_shown": False,
     "ram_warning_shown": False,
+    "record_traces": True,
+    "keep_trace_artifacts": True,
 }
 
 

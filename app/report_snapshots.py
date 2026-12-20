@@ -1,3 +1,4 @@
+# Changes: full_image reads one stored snapshot for the usage trace.
 """Ordered, case-local captures for the live report. Frozen reports stay immutable."""
 from __future__ import annotations
 
@@ -66,6 +67,15 @@ def remove(ref: CaseRef, number: int) -> bool:
         return False
     with closing(sqlite3.connect(_file(ref))) as db, db:
         return db.execute("DELETE FROM snapshots WHERE id=?", (number,)).rowcount == 1
+
+
+def full_image(ref: CaseRef, number: int) -> bytes | None:
+    path = _file(ref)
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT full FROM snapshots WHERE id=?", (number,)).fetchone()
+    return row[0] if row else None
 
 
 def snapshots(ref: CaseRef, *, full=False) -> list[dict]:
