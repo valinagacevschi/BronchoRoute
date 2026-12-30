@@ -1,3 +1,4 @@
+// Changes: guard macOS startup checks and return the saved image byte count.
 // Changes: update-check failures are logged to stderr; the manual check shows an error dialog.
 // Changes: save and record IPC return file sizes for the usage trace.
 // Changes: start the App session after health and export traces to Downloads over IPC.
@@ -397,6 +398,7 @@ function fileVaultInstallScript() {
 }
 
 async function showFileVaultNote(win, port, token) {
+  if (process.platform !== "darwin") return;
   const status = await readFileVaultStatus();
   if (!fileVaultIsOff(status)) return;
   const response = await fetch(`${sidecarOrigin(port)}/api/settings`, {
@@ -409,6 +411,7 @@ async function showFileVaultNote(win, port, token) {
 }
 
 async function maybeWarnLowRam(port, token) {
+  if (process.platform !== "darwin") return;
   const response = await fetch(`${sidecarOrigin(port)}/api/settings`, {
     headers: { "X-BronchoRoute-Token": token },
   });
@@ -512,11 +515,11 @@ async function saveImage(event, payload) {
   if (result.canceled || typeof result.filePath !== "string" || result.filePath === "") {
     return { saved: false };
   }
+  const body = Buffer.isBuffer(bytes) || ArrayBuffer.isView(bytes)
+    ? bytes
+    : Buffer.from(bytes);
   try {
     fs.mkdirSync(path.dirname(result.filePath), { recursive: true });
-    const body = Buffer.isBuffer(bytes) || ArrayBuffer.isView(bytes)
-      ? bytes
-      : Buffer.from(bytes);
     fs.writeFileSync(result.filePath, body);
   } catch (err) {
     throw new Error("Could not save image");

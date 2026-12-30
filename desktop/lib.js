@@ -1,3 +1,4 @@
+// Changes: force UTF-8 in the sidecar and retry transient atomic rename failures.
 // Changes: desktop start URL opens the editing page, not the read-only viewer (#70).
 // Changes: sidecar env points at the downloaded realism model (#67).
 // Changes: drop unused DISCLAIMER constant (footer/About live in the HTML template).
@@ -86,6 +87,8 @@ function buildSidecarEnv(baseEnv, options) {
   delete env.LUNGNAV_HOST;
   // stdout is a pipe; without this, later log lines sit in Python's buffer.
   env.PYTHONUNBUFFERED = "1";
+  env.PYTHONUTF8 = "1";
+  env.PYTHONIOENCODING = "utf-8";
   env.BRONCHOROUTE_TOKEN = token;
   env.LUNGNAV_DATA_ROOT = options.dataRoot;
   env.LUNGNAV_TMP_DIR = options.tmpDir;
@@ -226,7 +229,18 @@ function atomicWriteText(file, text) {
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = null;
-    fs.renameSync(tmp, file);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.renameSync(tmp, file);
+        break;
+      } catch (err) {
+        if (attempt === 4 || !["EPERM", "EBUSY", "EACCES"].includes(err.code)) {
+          throw err;
+        }
+        // Keep this API synchronous for callers that immediately read the file.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
+      }
+    }
   } catch (err) {
     if (fd != null) {
       fs.closeSync(fd);

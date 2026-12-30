@@ -1,3 +1,4 @@
+# Changes: include the Windows worker flags when checking complete segmentation commands.
 # Changes: licensed TotalSegmentator tasks are refused before a command runs.
 # Changes: pin both segmentation passes to the current Python without PATH scripts.
 """Capture segmentation commands with synthetic input and no model execution."""
@@ -35,6 +36,8 @@ def test_segmentation_passes_use_current_python(tmp_path, monkeypatch, legacy, e
 
     prefix = [sys.executable, "-m", "totalsegmentator.bin.TotalSegmentator"]
     suffix = ["--fast", "--higher_order_resampling"] if extra_flags else []
+    if sys.platform == "win32":
+        suffix += ["--nr_thr_saving", "1", "--nr_thr_resamp", "1"]
     task = "lung_vessels_LEGACY" if legacy else "lung_vessels"
     assert commands == [
         [*prefix, "-i", str(ct), "-o", str(out / "airways_source"),

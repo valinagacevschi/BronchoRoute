@@ -1,3 +1,4 @@
+# Changes: Read existing Case records as UTF-8.
 # Changes: store Study date on the Case for the library list.
 # Changes: retain only hashed Study grouping and allowed picker metadata.
 # Changes: apply header eligibility and vendor-aware Series ranking at import.
@@ -364,7 +365,7 @@ def main() -> None:
         ds = _pydicom().dcmread(headers[0], stop_before_pixels=True, force=False)
         series_hash = series_uid_hash(str(ds.SeriesInstanceUID))
         case_path = LOCAL_CASES / case_id / "case.json"
-        document = json.loads(case_path.read_text())
+        document = json.loads(case_path.read_text(encoding="utf-8"))
         document.setdefault("source", {})["series_uid_sha256"] = series_hash
         atomic_write_json(case_path, document)
         print(f"Backfilled series hash for {case_id}")
@@ -378,7 +379,7 @@ def main() -> None:
         local_root = LOCAL_CASES
         for case_path in sorted(local_root.glob("*/case.json")):
             try:
-                existing = json.loads(case_path.read_text())
+                existing = json.loads(case_path.read_text(encoding="utf-8"))
                 existing_hash = existing.get("source", {}).get("series_uid_sha256")
             except (OSError, json.JSONDecodeError):
                 continue

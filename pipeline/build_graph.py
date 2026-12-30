@@ -1,3 +1,4 @@
+# Changes: Write graph JSON as UTF-8.
 # Changes: optional artery mask adds estimated airway beside the graph, never into it.
 # Changes: disable soma cuts, repair only mask-contained skeleton holes, root in RAS,
 # and reject empty lung trees before exporting.
@@ -556,7 +557,7 @@ def export(branches: list[dict], case: str, spacing, affine: np.ndarray,
         "estimated": estimated,
         "estimated_summary": estimated_summary,
     }
-    out.write_text(json.dumps(graph, separators=(",", ":")))
+    out.write_text(json.dumps(graph, separators=(",", ":")), encoding="utf-8")
     print(f"  provenance {interp_count} interpolated edges, {interp_total:.1f} mm, "
           f"{downstream_count} downstream edges")
     print(f"  estimated {estimated_summary['estimated']} of "

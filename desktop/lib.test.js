@@ -1,3 +1,4 @@
+// Changes: verify UTF-8 sidecar environment and Windows atomic rename retries.
 // Changes: desktop start URL opens the editing page, not the read-only viewer (#70).
 // Changes: sidecar env carries the downloaded realism model path (#67).
 // Changes: research footer asserted from template text; DISCLAIMER export gone.
@@ -17,6 +18,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const vm = require("node:vm");
 const {
   buildSidecarEnv,
   fileVaultIsOff,
@@ -95,6 +97,8 @@ test("buildSidecarEnv strips PYTHONPATH and sets the sidecar vars", () => {
   assert.equal(env.LUNGNAV_TMP_DIR, "/data/tmp");
   assert.equal(env.LUNGNAV_LOG_DIR, "/data/logs");
   assert.equal(env.PYTHONUNBUFFERED, "1");
+  assert.equal(env.PYTHONUTF8, "1");
+  assert.equal(env.PYTHONIOENCODING, "utf-8");
   assert.throws(
     () => buildSidecarEnv({}, {
       token: "  ",
@@ -104,6 +108,62 @@ test("buildSidecarEnv strips PYTHONPATH and sets the sidecar vars", () => {
     }),
     /non-blank/,
   );
+});
+
+test("atomicWriteJson retries a busy destination", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-atomic-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "settings.json");
+  const rename = fs.renameSync;
+  let attempts = 0;
+  t.mock.method(fs, "renameSync", (source, target) => {
+    if (++attempts < 4) {
+      const code = ["EPERM", "EBUSY", "EACCES"][attempts - 1];
+      throw Object.assign(new Error("busy destination"), { code });
+    }
+    rename(source, target);
+  });
+  atomicWriteJson(file, { value: "é" });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { value: "é" });
+  assert.deepEqual(fs.readdirSync(dir), ["settings.json"]);
+  assert.equal(attempts, 4);
+});
+
+test("Windows skips macOS startup checks and Save Image returns the written size", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bronchoroute-image-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const filePath = path.join(dir, "saved.png");
+  const window = { webContents: {} };
+  const electron = {
+    app: { setName() {}, on() {}, getPath: () => dir },
+    dialog: { showSaveDialog: async () => ({ filePath }) },
+  };
+  const main = vm.createContext({
+    require(name) {
+      if (name === "electron") return electron;
+      if (name === "node:child_process") {
+        return { execFile() { assert.fail("Windows must not run fdesetup"); } };
+      }
+      return require(name);
+    },
+    module: { exports: {} },
+    process: { platform: "win32", env: {}, argv: [] },
+    Buffer,
+    window,
+    fetch() { assert.fail("Windows must not query Settings for macOS checks"); },
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "main.js"), "utf8"), main);
+  vm.runInContext("mainWindow = window", main);
+  await main.maybeWarnLowRam(8765, "test");
+  await main.showFileVaultNote(window, 8765, "test");
+  const bytes = Buffer.from(PNG_SIGNATURE);
+  const result = await main.module.exports.saveImage(
+    { sender: window.webContents },
+    { defaultName: "local-001_anatomical_20261230-1200.png", bytes },
+  );
+  assert.equal(result.saved, true);
+  assert.equal(result.size, bytes.length);
+  assert.deepEqual(fs.readFileSync(filePath), bytes);
 });
 
 test("buildSidecarEnv points the sidecar at the downloaded realism model", () => {

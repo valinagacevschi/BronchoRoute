@@ -1,3 +1,4 @@
+# Changes: limit TotalSegmentator saving and resampling workers on Windows.
 # Changes: allow the open lung_nodules task for the nodule stage.
 # Changes: run the lobe step on total_v2 so TotalSegmentator 3 keeps v2 weights.
 # Changes: refuse TotalSegmentator tasks outside lung_vessels and total.
@@ -58,7 +59,13 @@ BRIDGE_MIN_VOLUME_MM3 = 20.0
 BRIDGE_RADIUS_MM = 1.0
 
 
+def windows_worker_args() -> list[str]:
+    """Limit worker processes that each import torch under Windows spawn."""
+    return ["--nr_thr_saving", "1", "--nr_thr_resamp", "1"] if sys.platform == "win32" else []
+
+
 def run(cmd: list[str]) -> None:
+    cmd = [*cmd, *windows_worker_args()]
     print("  $", " ".join(cmd), flush=True)
     r = subprocess.run(cmd)
     if r.returncode != 0:
@@ -73,14 +80,14 @@ def ct_identity(ct: Path) -> dict:
 
 def write_marker(marker: Path, options: dict) -> None:
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(json.dumps(options, sort_keys=True) + "\n")
+    marker.write_text(json.dumps(options, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def run_cached(cmd: list[str], expected: list[Path], marker: Path,
                options: dict, adopt_cache: bool = False) -> None:
     if all(path.exists() for path in expected):
         if marker.exists():
-            if json.loads(marker.read_text()) == options:
+            if json.loads(marker.read_text(encoding="utf-8")) == options:
                 print(f"  cached: {cmd[cmd.index('-o') + 1]}")
                 return
         elif adopt_cache:

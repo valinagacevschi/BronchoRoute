@@ -1,3 +1,4 @@
+# Changes: stream TotalSegmentator progress and bound the optional nodule pass.
 # Changes: lung nodule stage writes the merged mask, instances, and axial contours.
 """Run TotalSegmentator lung_nodules after the lobe step and write nodule artifacts.
 
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -43,10 +45,11 @@ from atomic_json import atomic_write_json, json_file_lock
 from nodule_candidates import build_candidates
 from nodule_contours import resample_to_grid, trace_mask_axial
 from paths import TS_OUT
-from run_totalsegmentator import require_task
+from run_totalsegmentator import require_task, windows_worker_args
 from snomed import LOBES as LOBE_TABLE
 
 TASK = "lung_nodules"
+TASK_TIMEOUT_S = 15 * 60
 RAW_DIR = "nodules_source"
 RAW_MASK = "lung_nodules.nii.gz"
 MERGED_MASK = "nodule.nii.gz"
@@ -80,6 +83,7 @@ def nodule_command(
         "-i", str(ct), "-o", str(out_dir),
         "--task", TASK, "--crop_path", str(lobes_dir),
         "--device", device or _device_for_platform(),
+        *windows_worker_args(),
     ]
 
 
@@ -88,7 +92,7 @@ def series_description(case_json: Path | None) -> str:
     if case_json is None:
         return ""
     try:
-        document = json.loads(Path(case_json).read_text())
+        document = json.loads(Path(case_json).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
     source = document.get("source") if isinstance(document, dict) else None
@@ -121,7 +125,7 @@ def proposals_from_case(case_json: Path | None) -> list[dict]:
     if case_json is None:
         return []
     try:
-        document = json.loads(Path(case_json).read_text())
+        document = json.loads(Path(case_json).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     block = document.get("candidates") if isinstance(document, dict) else None
@@ -154,7 +158,7 @@ def _graph_points(graph_path: Path | None) -> np.ndarray | None:
     if graph_path is None:
         return None
     try:
-        graph = json.loads(Path(graph_path).read_text())
+        graph = json.loads(Path(graph_path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(graph, dict):
@@ -228,7 +232,7 @@ def _publish_candidates(case_json: Path | None, candidates: Iterable[Mapping]) -
         return
     items = [_candidate_item(candidate) for candidate in candidates]
     with json_file_lock(path):
-        record = json.loads(path.read_text())
+        record = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(record, dict):
             return
         record["candidates"] = {
@@ -323,12 +327,27 @@ def write_artifacts(
 
 
 def run_task(cmd: Sequence[str]) -> None:
-    """Run one TotalSegmentator pass; keep its output off the one-line failure path."""
-    result = subprocess.run(list(cmd), capture_output=True, text=True)
-    if result.returncode != 0:
-        lines = (result.stderr or result.stdout or "").strip().splitlines()
-        detail = lines[-1] if lines else f"exit {result.returncode}"
-        raise RuntimeError(f"TotalSegmentator {TASK} failed: {detail}")
+    """Let the sidecar's job reader stream the child output as it arrives."""
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    with subprocess.Popen(list(cmd), env=env) as proc:
+        try:
+            code = proc.wait(timeout=TASK_TIMEOUT_S)
+        except subprocess.TimeoutExpired as exc:
+            if sys.platform == "win32":
+                # Workers can keep the inherited job pipe open after their parent exits.
+                try:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=5, creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    pass  # Fall back to killing the direct child.
+            if proc.poll() is None:
+                proc.kill()
+            raise TimeoutError(f"TotalSegmentator {TASK} timed out after {TASK_TIMEOUT_S}s") from exc
+    if code != 0:
+        raise RuntimeError(f"TotalSegmentator {TASK} failed: exit {code}")
 
 
 def main(argv: list[str] | None = None) -> int:

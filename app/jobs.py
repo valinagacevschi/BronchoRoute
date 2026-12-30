@@ -1,3 +1,4 @@
+# Changes: UTF-8 job pipes, bounded Windows recovery, and readable child failures.
 # Changes: job events and the trace artifact bundle at job success.
 # Changes: run the non-fatal lung nodule stage after the graph step.
 # Changes: graph step receives the same-run pulmonary artery mask.
@@ -36,7 +37,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Callable
 
 import paths
@@ -73,6 +74,8 @@ def _clean_env() -> dict[str, str]:
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     env.pop("BRONCHOROUTE_TOKEN", None)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     # Unit-test monkeypatches do not cross a subprocess boundary.
     env["LUNGNAV_DATA_ROOT"] = str(paths.PIPELINE)
     env["LUNGNAV_TMP_DIR"] = str(paths.TMP_DIR)
@@ -82,7 +85,9 @@ def _clean_env() -> dict[str, str]:
 
 def _default_launcher(cmd: list[str], cwd: Path) -> subprocess.Popen:
     kwargs: dict = {}
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    else:
         kwargs["start_new_session"] = True
     return subprocess.Popen(
         cmd,
@@ -90,7 +95,8 @@ def _default_launcher(cmd: list[str], cwd: Path) -> subprocess.Popen:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         bufsize=1,
         env=_clean_env(),
         **kwargs,
@@ -152,7 +158,9 @@ def _last_logged_step(lines: list[str]) -> str:
     return step
 
 
-def _failure_message(job: "JobState", *, timed_out: bool = False) -> str:
+def _failure_message(
+    job: "JobState", *, timed_out: bool = False, exception: Exception | None = None
+) -> str:
     """One sentence for every failed import or reprocess. Cancellation is separate."""
     with job._lock:
         lines = list(job.log_lines)
@@ -163,7 +171,24 @@ def _failure_message(job: "JobState", *, timed_out: bool = False) -> str:
     elif any("graph: no airway tree in lung" in line for line in lines):
         step, reason = "graph", "no airway tree in lung"
     else:
-        step, reason = _last_logged_step(lines), "the step stopped unexpectedly"
+        step = _last_logged_step(lines)
+        for index in range(len(lines) - 1, -1, -1):
+            if lines[index] == f"step: {step}":
+                lines = lines[index + 1:]
+                break
+        if exception is not None:
+            lines.append(f"{type(exception).__name__}: {exception}")
+        for line in reversed(lines):
+            if re.search(r"\b(?:memoryerror|out of memory|oom)\b", line, re.I):
+                return f"{step} step failed: ran out of memory"
+            if re.search(r"permissionerror|permission denied|access (?:is )?denied", line, re.I):
+                return f"{step} step failed: access was denied"
+            if re.search(r"dll load failed|(?:module not found|modulenotfounderror|importerror):", line, re.I):
+                return f"{step} step failed: could not load a required dependency"
+            if re.search(r"(?:missing|no such file|not found|filenotfounderror).*"
+                         r"(?:weights|checkpoint.*\.pth)|weights.*(?:missing|not found)", line, re.I):
+                return f"{step} step failed: model weights are missing"
+        reason = "the step stopped unexpectedly"
     return f"{step} step failed: {reason}. Try another Series"
 
 
@@ -272,9 +297,9 @@ def _persist_job(job: JobState) -> None:
     wall_start = None
     if path.is_file():
         try:
-            prev = json.loads(path.read_text())
+            prev = json.loads(path.read_text(encoding="utf-8"))
             wall_start = prev.get("wall_start")
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             wall_start = None
     if job.status == "running" and not wall_start:
         wall_start = _utc_now()
@@ -331,13 +356,19 @@ def _windows_pid_alive(pid: int) -> bool:
 
 def _windows_process_command(pid: int) -> str:
     """Query the exact command line of a Windows process."""
-    result = subprocess.run(
-        [
-            "powershell", "-NoProfile", "-Command",
-            f"(Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId={pid}').CommandLine",
-        ],
-        capture_output=True, text=True, check=False,
-    )
+    try:
+        result = subprocess.run(
+            [
+                "powershell", "-NoProfile", "-NonInteractive", "-Command",
+                "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                f"(Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId={pid}').CommandLine",
+            ],
+            capture_output=True, encoding="utf-8", errors="replace", check=False,
+            timeout=5, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logging.getLogger(__name__).warning("Windows process probe failed: %s", type(exc).__name__)
+        return ""
     return result.stdout.strip()
 
 
@@ -346,18 +377,25 @@ def _process_command(pid: int) -> str:
         return _windows_process_command(pid)
     result = subprocess.run(
         ["ps", "-o", "command=", "-p", str(pid)],
-        capture_output=True, text=True, check=False,
+        capture_output=True, encoding="utf-8", errors="replace", check=False,
     )
     return result.stdout.strip()
 
 
 def _command_runs_pipeline_script(command: str) -> bool:
     """True when the command runs the segmentation scripts sidecar owns."""
-    if command.startswith(sys.executable + " "):
-        words = shlex.split(command[len(sys.executable):])
-    else:
-        words = shlex.split(command)[1:]
-    return bool(words) and Path(words[0]).name in {
+    windows = sys.platform == "win32"
+    try:
+        if command.startswith(sys.executable + " "):
+            words = shlex.split(command[len(sys.executable):], posix=not windows)
+        else:
+            words = shlex.split(command, posix=not windows)[1:]
+    except ValueError:
+        return False
+    if not words:
+        return False
+    script = PureWindowsPath(words[0].strip("'\"")) if windows else Path(words[0])
+    return script.name in {
         "run_totalsegmentator.py", "build_graph.py", "run_nodules.py",
     }
 
@@ -380,7 +418,8 @@ def _kill_process_group(pgid: int | None, pid: int | None) -> None:
         # Best effort: kill the tree; no POSIX process groups here.
         subprocess.run(
             ["taskkill", "/PID", str(target), "/T", "/F"],
-            capture_output=True, text=True, check=False,
+            capture_output=True, encoding="utf-8", errors="replace", check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW,
         )
         return
     try:
@@ -420,8 +459,8 @@ def restore_job_from_disk(case_id: str) -> JobState | None:
     if not path.is_file():
         return None
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
     status = data.get("status")
     pid = data.get("pid")
@@ -574,8 +613,8 @@ def _run_job(job: JobState, cmds: list[list[str]], clinician: str) -> None:
                 try:
                     for line in proc.stdout:
                         job.append_log(line)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logging.getLogger(__name__).error("Job output reader failed: %s", type(exc).__name__)
 
             reader = threading.Thread(
                 target=_pump_stdout, name=f"job-log-{job.case_id}", daemon=True
@@ -628,7 +667,7 @@ def _run_job(job: JobState, cmds: list[list[str]], clinician: str) -> None:
         elif isinstance(exc, TimeoutError):
             job.set_error(_failure_message(job, timed_out=True))
         else:
-            job.set_error(_failure_message(job))
+            job.set_error(_failure_message(job, exception=exc))
         job.append_log("ERROR: " + redact_log_line(job.error or ""))
         logging.getLogger(__name__).error("pipeline job failed: %s", job.error)
         if job._pgid is not None or job.pid is not None:
@@ -639,7 +678,7 @@ def _run_job(job: JobState, cmds: list[list[str]], clinician: str) -> None:
             release_import(job.import_id)
             if job.status == "succeeded" and job._case_path:
                 with json_file_lock(job._case_path):
-                    document = json.loads(job._case_path.read_text())
+                    document = json.loads(job._case_path.read_text(encoding="utf-8"))
                     document.pop("import_processing", None)
                     atomic_write_json(job._case_path, document)
             else:
@@ -810,7 +849,7 @@ def initialize_sidecar() -> RotatingFileHandler | None:
         return None
     path = paths.PIPELINE / "app_state" / "jobs.pids"
     if path.is_file():
-        entries = json.loads(path.read_text())
+        entries = json.loads(path.read_text(encoding="utf-8"))
         for entry in entries:
             pid = entry["pid"]
             pgid = entry["pgid"]
@@ -837,14 +876,22 @@ def initialize_sidecar() -> RotatingFileHandler | None:
             kind = "local" if case_id.startswith("local-") else "aeropath"
             job_path = CaseRef(case_id, kind).ts_out / "job.json"
             if job_path.is_file():
-                data = json.loads(job_path.read_text())
+                data = json.loads(job_path.read_text(encoding="utf-8"))
                 if data.get("pid") == pid and data.get("status") in {"queued", "running"}:
                     data.update(status="failed", error="app restarted", pid=None)
                     atomic_write_json(job_path, data)
-        path.unlink(missing_ok=True)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logging.getLogger(__name__).warning("Could not remove the job recovery registry")
     # A crash before publication must not leave an unfinished library entry.
     for case_path in paths.LOCAL_CASES.glob("*/case.json"):
-        document = json.loads(case_path.read_text())
+        try:
+            document = json.loads(case_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(document, dict):
+            continue
         if document.get("import_processing"):
             case_id = case_path.parent.name
             if CASE_ID_RE.fullmatch(case_id):
@@ -853,12 +900,15 @@ def initialize_sidecar() -> RotatingFileHandler | None:
     paths.TMP_DIR.mkdir(parents=True, exist_ok=True)
     for child in paths.TMP_DIR.iterdir():
         if child.is_dir() and not child.is_symlink():
-            shutil.rmtree(child)
+            shutil.rmtree(child, ignore_errors=True)
         else:
-            child.unlink()
+            try:
+                child.unlink(missing_ok=True)
+            except OSError:
+                continue
     paths.LOG_DIR.mkdir(parents=True, exist_ok=True)
     handler = RotatingFileHandler(
-        paths.LOG_DIR / "app.log", maxBytes=5 * 1024 * 1024, backupCount=5,
+        paths.LOG_DIR / "app.log", maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8",
     )
     handler.setFormatter(_RedactedFormatter("%(levelname)s %(message)s"))
     logger = logging.getLogger()

@@ -1,3 +1,4 @@
+# Changes: make the macOS nodule command assertion platform-independent.
 # Changes: lung nodule stage writes mask, instances, and axial contours; skips cleanly.
 """Synthetic-mask tests for the lung nodule pipeline stage (no GPU, no download)."""
 from __future__ import annotations
@@ -57,7 +58,8 @@ def _write_case(tmp_path: Path, description: str = "CT CHEST",
     return path
 
 
-def test_command_runs_lung_nodules_with_the_lobe_crop(tmp_path):
+def test_command_runs_lung_nodules_with_the_lobe_crop(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
     ct = tmp_path / "ct.nii.gz"
     out = tmp_path / "nodules_source"
     lobes = tmp_path / "lobes"

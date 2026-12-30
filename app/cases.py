@@ -1,3 +1,4 @@
+# Changes: read Case and graph JSON as UTF-8 and skip unreadable Cases at startup.
 # Changes: stop the default viewer route at the first unconfirmed bridge boundary.
 # Changes: lesion record stores diameter_mm (default 10 mm, allowed 2–60).
 # Changes: keep unfinished imported Cases out of the library.
@@ -117,7 +118,7 @@ def lesion_source(record: dict) -> str:
 def load_case_record(ref: CaseRef) -> dict:
     path = ref.case_json
     if path.is_file():
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     return {"id": ref.case_id, "source": ref.source_label, "records": [], "versions": []}
 
 
@@ -130,10 +131,10 @@ def list_cases() -> list[dict]:
             case_id = case_path.parent.name
             try:
                 ref = CaseRef.parse(case_id)
-            except UnknownCase:
+                record = json.loads(case_path.read_text(encoding="utf-8"))
+            except (UnknownCase, OSError, ValueError):
                 continue
-            record = json.loads(case_path.read_text())
-            if record.get("import_processing"):
+            if not isinstance(record, dict) or record.get("import_processing"):
                 continue
             seen.add(case_id)
             items.append(_case_summary(ref, record))
@@ -159,7 +160,7 @@ def _case_summary(ref: CaseRef, record: dict) -> dict:
     graph_path = ref.graph_path()
     unresolved = 0
     if graph_path is not None:
-        graph = json.loads(graph_path.read_text())
+        graph = json.loads(graph_path.read_text(encoding="utf-8"))
         _, unresolved_entries, _ = review_gate(
             graph.get("review", []), record.get("review_signoff", [])
         )
@@ -558,7 +559,7 @@ def default_aeropath_record(ref: CaseRef) -> dict:
 
 def _load_or_init_record(ref: CaseRef, path: Path) -> dict:
     if path.is_file():
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     if ref.kind == "aeropath":
         return default_aeropath_record(ref)
     raise FileNotFoundError(f"case.json not found for {ref.case_id}")

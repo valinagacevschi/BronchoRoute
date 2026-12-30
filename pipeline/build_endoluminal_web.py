@@ -1,3 +1,4 @@
+# Changes: Read and write endoluminal JSON as UTF-8.
 """Build the endoluminal 3D assets (airway mesh, context layers, and graph) for one case.
 
 Writes scene.json, graph.json and one .bin per mesh into
@@ -128,7 +129,7 @@ def load_nodule_instances(seg_dir):
     path = Path(seg_dir) / NODULE_INSTANCES
     if not path.is_file():
         return {}
-    records = json.loads(path.read_text())
+    records = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(records, dict):
         records = records.get("nodules", [])
     return {int(record["id"]): record for record in records if "id" in record}
@@ -335,9 +336,9 @@ def build_case(case_id: str) -> Path:
             print(f"{case_id}: empty {NODULES.name} mesh, layer skipped")
         layers.extend(nodule_layers)
     graph = build_graph(air_grid, center, 4.0, sigma=AIRWAYS.sigma)
-    (out / "graph.json").write_text(json.dumps(graph, separators=(",", ":")))
+    (out / "graph.json").write_text(json.dumps(graph, separators=(",", ":")), encoding="utf-8")
     (out / "scene.json").write_text(json.dumps(
-        {"layers": layers, "center_mm": center.tolist()}, indent=1))
+        {"layers": layers, "center_mm": center.tolist()}, indent=1), encoding="utf-8")
     total = sum(layer["triangles"] for layer in layers)
     print(f"{case_id}: {len(layers)} layers, {total:,d} triangles -> {out}")
     return out

@@ -1,3 +1,4 @@
+# Changes: skip invalid UTF-8 Case records when opening the Case Library.
 # Changes: list, size, delete, and Series-key lookup for the Case Library.
 """Local Case Library: three directories per Case, no source DICOM, no patient fields."""
 
@@ -41,8 +42,8 @@ def _local_records() -> list[tuple[str, dict]]:
         if not case_id.startswith("local-") or not CASE_ID_RE.fullmatch(case_id):
             continue
         try:
-            record = json.loads(case_path.read_text())
-        except (OSError, json.JSONDecodeError):
+            record = json.loads(case_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             continue
         if not isinstance(record, dict) or record.get("import_processing"):
             continue

@@ -1,3 +1,4 @@
+# Changes: use Windows tar for RAR Archives when bsdtar is unavailable.
 # Changes: import confirm starts a Work session and records the Series confirmation.
 # Changes: save the clinician's Series override reason, not the classifier note.
 # Changes: scan marks a Series already in the Case Library.
@@ -14,6 +15,7 @@ import shutil
 import secrets
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import zipfile
@@ -159,8 +161,10 @@ def _extract_zip(archive: Path) -> Path:
 
 
 def _extract_rar(archive: Path) -> Path:
-    """Validate RAR members, then extract the wanted entries once with bsdtar."""
+    """Pass the validated selection to libarchive tar in one invocation."""
     tool = shutil.which("bsdtar")
+    if tool is None and sys.platform == "win32":
+        tool = shutil.which("tar")
     if tool is None:
         raise ValueError("RAR support is unavailable")
     with _extraction_root() as root:
@@ -184,7 +188,7 @@ def _extract_rar(archive: Path) -> Path:
         result = subprocess.run(
             [tool, "-x", "--no-same-owner", "--null", "-f", str(archive),
              "-C", str(raw), "-T", str(listing)],
-            capture_output=True, text=True,
+            capture_output=True, encoding="utf-8", errors="replace",
         )
         listing.unlink(missing_ok=True)
         if result.returncode != 0:
@@ -267,7 +271,7 @@ def import_and_process(
             } | {"overridden": bool(reason)}, case_id=case_id)
             case_path = paths.LOCAL_CASES / case_id / "case.json"
             import json
-            document = json.loads(case_path.read_text())
+            document = json.loads(case_path.read_text(encoding="utf-8"))
             document["import_processing"] = True
             atomic_write_json(case_path, document)
             result["job"] = start_segment_job(
@@ -353,7 +357,7 @@ def find_duplicate(series_uid_sha256: str, chosen: dict) -> str | None:
     for case_path in sorted(local_root.glob("*/case.json")):
         try:
             import json
-            existing = json.loads(case_path.read_text())
+            existing = json.loads(case_path.read_text(encoding="utf-8"))
             existing_hash = existing.get("source", {}).get("series_uid_sha256")
         except (OSError, json.JSONDecodeError):
             continue
