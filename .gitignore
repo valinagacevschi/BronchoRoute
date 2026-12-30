@@ -42,8 +42,9 @@ node_modules/
 .e2e/logs/
 .e2e/videos/
 
-# Agent tool config and skills stay local.
-.agents/
+# Agent tool config and skills stay local (except shared environment setup).
+.agents/*
+!.agents/environment.json
 .claude/
 .codex/
 
