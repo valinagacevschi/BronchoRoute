@@ -500,6 +500,8 @@ window.CtPanes = (function () {
     function syncLesionControls() {
       const mark = document.getElementById("ct-mark-lesion");
       if (mark) mark.disabled = readOnly || marking;
+      const ln = document.getElementById("ct-mark-lymph");
+      if (ln) ln.disabled = readOnly || marking;
       const clear = document.getElementById("ct-clear-lesion");
       if (clear) {
         // The read-only viewer keeps the control visible but disabled.
@@ -609,7 +611,9 @@ window.CtPanes = (function () {
       return !!(lesion && lesion.source === "nodule");
     }
 
-    function startNodeMark() {
+    let lymphMark = false;
+    function startNodeMark(kind) {
+      lymphMark = kind === "lymph";
       if (readOnly) return;
       marking = true;
       markingKind = "node";
@@ -632,7 +636,9 @@ window.CtPanes = (function () {
       if (marking && provisional) {
         text = `Ø ${provisionalDiameter.toFixed(1)} mm`;
       } else if (marking) {
-        text = "Click a point on any CT pane";
+        text = lymphMark && markingKind === "node"
+          ? "Click the lymph node centre on CT and drag to set diameter."
+          : "Click a point on any CT pane";
       }
       if (text != null) {
         for (const id of ["node-mark-status", "ct-lesion-status"]) {
@@ -709,13 +715,20 @@ window.CtPanes = (function () {
     }
 
     async function confirmNodeMark() {
+      let label;
+      if (lymphMark) {
+        const labels = new Set((airway.node_marks || []).map(mark => mark.label));
+        let n = 1;
+        while (labels.has("Lymph node " + n)) n++;
+        label = "Lymph node " + n;
+      }
       let res;
       try {
         res = await fetch(`/api/cases/${encodeURIComponent(caseId)}/nodes`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            ras_mm: provisional,
+            ras_mm: provisional, label,
             diameter_mm: Math.round(provisionalDiameter * 10) / 10,
           }),
         });
@@ -1073,7 +1086,7 @@ window.CtPanes = (function () {
         lesionDraw[key] = drawOneLesion(
           ctx, map, fit, fixed, provisional, provisionalDiameter,
           nodeMarking ? NODE_MARK_2D : "#e85d4c",
-          nodeMarking ? "Additional nodule" : "Lesion",
+          nodeMarking ? (lymphMark ? "Lymph node" : "Additional nodule") : "Lesion",
         );
         return;
       }
@@ -1188,6 +1201,9 @@ window.CtPanes = (function () {
           px[idx + 1] = g;
           px[idx + 2] = g;
           px[idx + 3] = 255;
+          if(selectedLN.size && selectedLN.has(lnIndex(i,j,k))){
+            px[idx]=g*.45;px[idx+1]=g*.45+115;px[idx+2]=g*.45+125;
+          }
           if (overlays.airway) {
             const lab = sampleMask(i, j, k);
             const col = PROV_COLORS[lab];
@@ -1546,6 +1562,13 @@ window.CtPanes = (function () {
       if (e.button !== 0) return;
       const world = eventToWorld(key, e.clientX, e.clientY);
       if (!world) return;
+      if(!readOnly && !marking && med('review')?.open && med('tool').value){
+        const t=lnIndex(...worldToVoxel(world)),tool=med('tool').value;
+        if(tool==='add' && !maskData?.[t] && t>=0){selectedLN.add(t);if(!lnSource)lnSource='Manual'}
+        else if(tool==='remove')selectedLN.delete(t);
+        else return;
+        maskChanged({tool,index:t});return;
+      }
       if (marking) {
         const near = provisional && pointerNearLesion(key, e.clientX, e.clientY);
         if (!provisional || !near) {
@@ -1830,7 +1853,149 @@ window.CtPanes = (function () {
       drawAll();
     }
 
+    // Session-only review on the existing cropped CT grid, x fastest.
+    let selectedLN = new Set(), lnSource = '', lnAudit = [], lnBatch = null, lnRevision = 0;
+    let lnRequest = null, lnWall = null;
+    const med = key => document.getElementById('med-' + key);
+    const lnStatus = s => { med('state').textContent = s; };
+    function lnIndex(i,j,k) {
+      const [x,y,z] = ctMeta.shape;
+      return i<0 || j<0 || k<0 || i>=x || j>=y || k>=z ? -1 : i+x*(j+y*k);
+    }
+    function lnCoords(t) {
+      const [x,y] = ctMeta.shape;
+      return [t%x,Math.floor(t/x)%y,Math.floor(t/(x*y))];
+    }
+    function neighbours(t) {
+      const [i,j,k] = lnCoords(t);
+      return [lnIndex(i-1,j,k),lnIndex(i+1,j,k),lnIndex(i,j-1,k),
+              lnIndex(i,j+1,k),lnIndex(i,j,k-1),lnIndex(i,j,k+1)];
+    }
+    function lnSend() {
+      document.getElementById('endo3d-frame')?.contentWindow?.postMessage(
+        {type:'ln-review',payload:lnRequest},location.origin);
+    }
+    function invalidateLN() {
+      med('locate').disabled=true; lnRevision++; lnRequest=null; lnWall=null;
+      med('check').checked=false; med('show').disabled=true;
+      lnSend();
+    }
+    function maskChanged(action) {
+      invalidateLN();
+      lnAudit.push({at:new Date().toISOString(),action});
+      lnStatus(selectedLN.size ? lnSource+' · '+selectedLN.size+' voxels. Check for leakage or clipping.' : 'No mask selected');
+      drawAll();
+    }
+    function growLN() {
+      const radius=+med('limit').value, tolerance=+med('hu').value;
+      if(!loaded || !crosshair || marking || radius<2 || radius>30 || tolerance<1 || tolerance>150)
+        return lnStatus('Finish marking, check limits and set the CT crosshair.');
+      const seed=worldToVoxel(crosshair), idx=lnIndex(...seed), hu=ctData[idx];
+      if(hu < -150 || hu>400 || maskData?.[idx])return lnStatus('Select soft tissue outside the airway.');
+      const seen=new Set([idx]), pending=[idx], chosen=new Set();
+      while(pending.length){
+        const t=pending.pop(), c=lnCoords(t);
+        if(maskData?.[t] || Math.abs(ctData[t]-hu)>tolerance ||
+           Math.hypot(...c.map((v,i)=>(v-seed[i])*ctMeta.spacing_mm[i]))>radius)continue;
+        chosen.add(t);
+        if(chosen.size>100000)return lnStatus('Region too large. Reduce the radius or HU tolerance.');
+        for(const n of neighbours(t))if(n>=0&&!seen.has(n)){seen.add(n);pending.push(n)}
+      }
+      lnSource='Seeded HU region'; selectedLN=chosen;
+      med('list').selectedIndex=0; med('tool').value='';
+      maskChanged({seed,radius,tolerance,hu});
+    }
+    async function scanLN() {
+      if(!loaded || marking)return lnStatus('Wait for CT or finish the active mark.');
+      med('scan').disabled=true;med('clear').click();
+      const revision=lnRevision;
+      lnStatus('Processing locally…');
+      try {
+        const response=await fetch('/api/cases/'+encodeURIComponent(caseId)+'/mediastinal',{method:'POST'});
+        const result=await response.json();
+        if(!response.ok)throw Error(result.detail||'Model unavailable');
+        if(!affinesClose(result.affine,ctMeta.affine,1e-4)||String(result.shape)!==String(ctMeta.shape))
+          throw Error('CT grid mismatch. Reload case.');
+        if(revision!==lnRevision)return lnStatus('Review changed. Run scan again.');
+        lnBatch=result;
+        med('list').replaceChildren(new Option('Choose a candidate',''));
+        result.components.forEach((c,i)=>med('list').add(new Option('Candidate '+(i+1)+' · '+c.indices.length+' voxels',String(i))));
+        lnStatus(result.components.length+' candidates. Missed nodes and false positives are possible.');
+      }catch(e){lnStatus(String(e.message)+' You can use crosshair growth instead.')}
+      finally{med('scan').disabled=false}
+    }
+    function reviewLN() {
+      if(!selectedLN.size || !med('check').checked || selectedLN.size>100000 || marking)
+        return lnStatus('Review one region of up to 100,000 voxels and finish any mark.');
+      const seed=selectedLN.values().next().value, seen=new Set([seed]), stack=[seed];
+      const mean=[0,0,0];
+      while(stack.length){
+        const t=stack.pop();
+        lnCoords(t).forEach((v,i)=>mean[i]+=v/selectedLN.size);
+        for(const n of neighbours(t))if(selectedLN.has(n)&&!seen.has(n)){seen.add(n);stack.push(n)}
+      }
+      if(seen.size!==selectedLN.size)return lnStatus('Disconnected mask. Correct or reselect the node.');
+      if(selectedLN.size<3 || [...seen].some(t=>maskData?.[t] || neighbours(t).includes(-1)))
+        return lnStatus('Mask too small, at crop edge or overlapping airway. Review CT.');
+      let best=Infinity,center;
+      const faces=[];
+      for(const t of seen){
+        const c=lnCoords(t);
+        const d=Math.hypot(...c.map((v,i)=>(v-mean[i])*ctMeta.spacing_mm[i]));
+        if(d<best){best=d;center=c}
+        neighbours(t).forEach((n,i)=>{if(!seen.has(n))faces.push(...c,i)});
+      }
+      // Use the NIfTI sample-centre affine for the discrete mask, not the UI crosshair offset.
+      lnRequest={revision:++lnRevision,ras:mat4MulVec(ctMeta.affine,center),affine:ctMeta.affine,faces};
+      lnAudit.push({at:new Date().toISOString(),action:'reviewed',ras:lnRequest.ras});
+      med('tool').value=''; lnStatus('Reviewed mask · current route only. Check the endoluminal view.');
+      window.setVariant(1);lnSend();
+    }
+    function lnSupport(point,revision) {
+      if(revision===lnRevision){lnWall=null;med('locate').disabled=true}
+      if(!lnRequest||lnRequest.revision!==revision||!maskData||!point.every(Number.isFinite))return false;
+      const c=worldToVoxelCont(point).map(Math.round);
+      let supported=false;
+      for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)for(let k=-1;k<=1;k++){
+        const v=lnIndex(c[0]+i,c[1]+j,c[2]+k);
+        if(v<0 || maskData[v]>1 || selectedLN.has(v))return false;
+        if(maskData[v]===1)supported=true;
+      }
+      lnWall=supported?point:null;med('locate').disabled=!supported;
+      lnAudit.push({at:new Date().toISOString(),action:'mesh check',point,supported});
+      return supported;
+    }
+    if(med('scan') && !readOnly){
+      med('locate').onclick=()=>{
+        if(!lnWall)return;
+        window.setVariant(3);
+        setCrosshairWorld(voxelToWorld(...worldToVoxelCont(lnWall).map(Math.round)),'ct');
+        lnStatus('Crosshair at nearest CT voxel to the wall projection. Check original CT.');
+      };
+      med('scan').onclick=scanLN;
+      med('grow').onclick=growLN;
+      med('check').onchange=()=>{if(!med('check').checked)invalidateLN();else med('show').disabled=!selectedLN.size};
+      med('show').onclick=reviewLN;
+      med('clear').onclick=()=>{selectedLN.clear();med('tool').value='';med('list').selectedIndex=0;maskChanged('clear')};
+      med('list').onchange=e=>{
+        if(!lnBatch||e.target.selectedIndex<1){med('clear').click();return}
+        const index=+e.target.value,c=lnBatch.components[index];
+        selectedLN=new Set(c.indices);lnSource='AGUNet candidate '+(index+1);
+        med('tool').value='';maskChanged({index,model:lnBatch.model_sha256,threshold:lnBatch.threshold});
+        setCrosshairWorld(voxelToWorld(...lnCoords(c.peak)),'ct');
+      };
+      med('audit').onclick=()=>{
+        if(!loaded)return;
+        const record={researchOnly:true,caseId,source:lnSource,shape:ctMeta.shape,affine:ctMeta.affine,
+          order:'x fastest',mask:[...selectedLN],wallRAS:lnWall,history:lnAudit};
+        const a=document.createElement('a'); a.download='node-review.json';
+        a.href=URL.createObjectURL(new Blob([JSON.stringify(record)],{type:'application/json'}));
+        a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+      };
+    }
+
     const api = {
+      lnSend,lnSupport,
       getBridgeDraw: () => structuredClone(bridgeDraw),
       drawAll,
       getSlices: () => ({ ...state.slices }),

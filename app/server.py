@@ -1096,6 +1096,21 @@ def api_delete_lesion(case_id: str):
         raise _http_for_case(exc) from exc
 
 
+@app.post("/api/cases/{case_id}/mediastinal")
+def api_mediastinal(case_id: str):
+    """Local model only. No remote patient transfer or route mutations."""
+    _require_clinician()
+    try:
+        from app.mediastinal import scan
+        return JSONResponse(scan(case_id), headers={"Cache-Control": "no-store"})
+    except (UnknownCase, FileNotFoundError, ValueError) as exc:
+        raise _http_for_case(exc) from exc
+    except ImportError as exc:
+        raise HTTPException(503, "Optional local inference dependencies missing") from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, "Local model failed. Check installation.") from exc
+
+
 @app.put("/api/cases/{case_id}/nodes")
 async def api_add_node(case_id: str, request: Request):
     """Add an additional nodule. The shared crosshair supplies its position."""
